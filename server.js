@@ -640,6 +640,7 @@ function ensureTwitchChat(userId, channel) {
 }
 
 async function getFacebook(settings) {
+  const pageToken = settings.pageAccessToken || settings.accessToken;
   const hasAuth = Boolean(settings.accessToken || settings.pageAccessToken || settings.page || settings.accountName);
   const connected = Boolean(settings.autoConnected && hasAuth);
   if (!connected) {
@@ -658,9 +659,9 @@ async function getFacebook(settings) {
   const cacheKey = `facebook:${settings.pageId || settings.liveVideoId}`;
   let liveVideoId = settings.liveVideoId || detectedBroadcasts.get(cacheKey);
 
-  if (!liveVideoId && settings.pageId && settings.accessToken) {
+  if (!liveVideoId && settings.pageId && pageToken) {
     try {
-      const liveVideos = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(settings.pageId)}/live_videos?fields=id,status,creation_time&limit=25&access_token=${encodeURIComponent(settings.accessToken)}`);
+      const liveVideos = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(settings.pageId)}/live_videos?fields=id,status,creation_time&limit=25&access_token=${encodeURIComponent(pageToken)}`);
       liveVideoId = liveVideos.data?.find((item) => ["LIVE", "LIVE_NOW"].includes(item.status))?.id;
       if (liveVideoId) detectedBroadcasts.set(cacheKey, liveVideoId);
     } catch (_) {}
@@ -686,12 +687,12 @@ async function getFacebook(settings) {
   let viewers = 0;
   const comments = [];
   try {
-    const video = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(liveVideoId)}?fields=live_views,status&access_token=${encodeURIComponent(settings.accessToken)}`);
+    const video = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(liveVideoId)}?fields=live_views,status&access_token=${encodeURIComponent(pageToken)}`);
     viewers = Number(video.live_views || 0);
 
     for (const edge of ["live_comments", "comments"]) {
       try {
-        const chat = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(liveVideoId)}/${edge}?fields=id,from,message,created_time&limit=100&access_token=${encodeURIComponent(settings.accessToken)}`);
+        const chat = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(liveVideoId)}/${edge}?fields=id,from,message,created_time&limit=100&access_token=${encodeURIComponent(pageToken)}`);
         for (const item of chat.data || []) {
           comments.push({
             id: item.id,
@@ -1644,12 +1645,13 @@ async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/settings") return json(res, 200, { settings: safeSettings(await getSettings(user.id, req)) });
   if (req.method === "POST" && url.pathname === "/api/facebook/test") {
     const settings = (await getSettings(user.id, req)).facebook || {};
-    if (!settings.accessToken) return json(res, 400, { error: "Add and save a Facebook Page access token first" });
+    const pageToken = settings.pageAccessToken || settings.accessToken;
+    if (!pageToken) return json(res, 400, { error: "Add and save a Facebook Page access token first" });
     if (!settings.pageId && !settings.liveVideoId) return json(res, 400, { error: "Add a Facebook Page ID or Live Video ID first" });
     const version = settings.graphVersion || "v24.0";
     let page;
     if (settings.pageId) {
-      page = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(settings.pageId)}?fields=id,name&access_token=${encodeURIComponent(settings.accessToken)}`);
+      page = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(settings.pageId)}?fields=id,name&access_token=${encodeURIComponent(pageToken)}`);
     }
     const live = await getFacebook(settings);
     return json(res, 200, {
