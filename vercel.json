@@ -7,6 +7,10 @@
       "use": "@vercel/node"
     },
     {
+      "src": "api/queue-publish.js",
+      "use": "@vercel/node"
+    },
+    {
       "src": "index.html",
       "use": "@vercel/static"
     },
@@ -33,6 +37,10 @@
       "dest": "/api/index.js"
     },
     {
+      "src": "/api/queue-publish",
+      "dest": "/api/queue-publish.js"
+    },
+    {
       "src": "/api/(.*)",
       "dest": "/api/index.js"
     },
@@ -47,5 +55,16 @@
       "src": "/",
       "dest": "/index.html"
     }
-  ]
+  ],
+  "functions": {
+    "api/queue-publish.js": {
+      "experimentalTriggers": [
+        {
+          "type": "queue/v2beta",
+          "topic": "scheduled-posts",
+          "retryAfterSeconds": 60
+        }
+      ]
+    }
+  }
 }

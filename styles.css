@@ -1369,6 +1369,115 @@ a {
   margin-bottom: 2px;
 }
 
+.destination-hint {
+  margin: -8px 0 10px;
+  color: var(--text-faint);
+  font-size: 12px;
+}
+
+.publish-mode-switch {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.publish-mode-btn {
+  flex: 1;
+  border: 0;
+  border-radius: 5px;
+  padding: 9px 12px;
+  color: var(--text-muted);
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.publish-mode-btn.active {
+  color: #fff;
+  background: var(--card-elevated);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .2);
+}
+.publish-mode-btn:disabled { opacity: .45; cursor: not-allowed; }
+
+.schedule-time-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+}
+
+.schedule-time-panel[hidden], .publication-calendar[hidden], .history-list[hidden] { display: none; }
+.schedule-time-panel small { color: var(--text-faint); font-size: 11px; }
+.schedule-time-panel .schedule-support-note { color: #a9c6ff; }
+
+.publication-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.publish-mode-switch.compact { width: 190px; }
+.publish-mode-switch.compact .publish-mode-btn { padding: 7px 10px; }
+
+.calendar-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 4px 0 14px;
+}
+.calendar-toolbar strong { color: #fff; font-size: 14px; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.calendar-weekdays { margin-bottom: 5px; color: var(--text-faint); font-size: 10px; text-align: center; }
+.calendar-day {
+  min-height: 68px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  text-align: left;
+}
+.calendar-day.outside { opacity: .45; }
+.calendar-day.today { border-color: var(--accent); }
+.calendar-day-number { display: block; font-size: 11px; }
+.calendar-event {
+  display: block;
+  overflow: hidden;
+  margin-top: 5px;
+  padding: 3px 4px;
+  border-radius: 4px;
+  color: #dce8ff;
+  background: rgba(59, 130, 246, .2);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.calendar-event.published { color: #b7f7d7; background: rgba(16, 185, 129, .17); }
+.calendar-event.partial { color: #fde68a; background: rgba(245, 158, 11, .18); }
+.calendar-event.failed { color: #fecaca; background: rgba(239, 68, 68, .18); }
+.calendar-event.cancelled { color: var(--text-faint); background: rgba(148, 163, 184, .12); text-decoration: line-through; }
+.calendar-more { display: block; margin-top: 3px; color: var(--text-faint); font-size: 9px; }
+.calendar-legend { display: flex; align-items: center; gap: 6px; margin-top: 12px; color: var(--text-faint); font-size: 10px; }
+.schedule-dot, .published-dot { width: 7px; height: 7px; border-radius: 50%; background: #3b82f6; }
+.published-dot { margin-left: 8px; background: #10b981; }
+.cancel-scheduled-btn { margin-top: 8px; border: 0; padding: 0; color: #fda4af; background: transparent; font-size: 11px; cursor: pointer; }
+.cancel-scheduled-btn:disabled { opacity: .55; cursor: wait; }
+.schedule-error { display: block; margin-top: 6px; color: #fda4af; font-size: 11px; }
+.advanced-token-setup { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-subtle); }
+.advanced-token-setup summary { color: var(--text-muted); font-size: 12px; font-weight: 700; cursor: pointer; }
+.advanced-token-setup > p { margin: 10px 0; color: var(--text-faint); font-size: 11px; line-height: 1.5; }
+.advanced-token-setup[open] { display: flex; flex-direction: column; gap: 12px; }
+.advanced-token-setup .form-group { margin: 0; }
+
 /* Post Type Switcher */
 .post-type-selector {
   display: flex;
@@ -1395,6 +1504,8 @@ a {
   cursor: pointer;
   transition: all 0.15s ease;
 }
+
+.post-type-btn:disabled { opacity: .4; cursor: not-allowed; }
 
 .post-type-btn:hover {
   color: #fff;

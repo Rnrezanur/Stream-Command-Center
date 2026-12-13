@@ -539,8 +539,8 @@
     <section class="tab-view" id="tabPublish">
       <div class="section-header">
         <div class="section-title-wrap">
-          <h2>Social Studio &amp; Multi-Platform Upload</h2>
-          <p class="section-desc">Syndicate Posts, Pictures, 24h Stories, and Videos simultaneously across Facebook, Instagram, X (Twitter), TikTok, and YouTube.</p>
+          <h2>Publishing Studio</h2>
+          <p class="section-desc">Create once, choose your connected accounts, then publish now or schedule it.</p>
         </div>
       </div>
 
@@ -552,10 +552,10 @@
             <button type="button" class="post-type-btn active" data-type="post">
               <span>📝 Post &amp; Picture</span>
             </button>
-            <button type="button" class="post-type-btn" data-type="story">
+            <button type="button" class="post-type-btn" data-type="story" disabled title="Stories are not connected to a publishing API yet">
               <span>📸 24h Story</span>
             </button>
-            <button type="button" class="post-type-btn" data-type="video">
+            <button type="button" class="post-type-btn" data-type="video" disabled title="Video publishing is not connected to a publishing API yet">
               <span>🎬 Video / Reel</span>
             </button>
           </div>
@@ -631,32 +631,44 @@
           <!-- Destination Platforms Grid -->
           <div class="form-group">
             <label class="form-label">Destination Platforms</label>
+            <div class="destination-hint">Choose where this post should go. Each account reports its own publish result.</div>
             <div class="platforms-select-grid" id="platformsGrid">
               <label class="platform-checkbox-label" id="cbWrapFacebook">
                 <input type="checkbox" name="pubPlat" value="facebook" checked>
                 <span class="checkbox-plat-name" id="lblFacebook">Facebook Feed</span>
               </label>
               <label class="platform-checkbox-label" id="cbWrapInstagram">
-                <input type="checkbox" name="pubPlat" value="instagram" checked>
-                <span class="checkbox-plat-name" id="lblInstagram">Instagram Feed</span>
+                <input type="checkbox" name="pubPlat" value="instagram" disabled>
+                <span class="checkbox-plat-name" id="lblInstagram">Instagram Feed · coming soon</span>
               </label>
               <label class="platform-checkbox-label" id="cbWrapX">
-                <input type="checkbox" name="pubPlat" value="x" checked>
+                <input type="checkbox" name="pubPlat" value="x">
                 <span class="checkbox-plat-name" id="lblX">X (Twitter) Post</span>
               </label>
               <label class="platform-checkbox-label" id="cbWrapTiktok">
-                <input type="checkbox" name="pubPlat" value="tiktok" checked>
-                <span class="checkbox-plat-name" id="lblTiktok">TikTok Photo Mode</span>
+                <input type="checkbox" name="pubPlat" value="tiktok" disabled>
+                <span class="checkbox-plat-name" id="lblTiktok">TikTok · coming soon</span>
               </label>
               <label class="platform-checkbox-label" id="cbWrapYoutube">
-                <input type="checkbox" name="pubPlat" value="youtube" checked>
-                <span class="checkbox-plat-name" id="lblYoutube">YouTube Community</span>
+                <input type="checkbox" name="pubPlat" value="youtube" disabled>
+                <span class="checkbox-plat-name" id="lblYoutube">YouTube · coming soon</span>
               </label>
               <label class="platform-checkbox-label" id="cbWrapTwitch" style="display: none;">
                 <input type="checkbox" name="pubPlat" value="twitch">
                 <span class="checkbox-plat-name" id="lblTwitch">Twitch Highlights</span>
               </label>
             </div>
+          </div>
+
+          <div class="publish-mode-switch" id="publishModeSwitch" role="group" aria-label="Publishing time">
+            <button type="button" class="publish-mode-btn active" data-publish-mode="now">Publish now</button>
+            <button type="button" class="publish-mode-btn" data-publish-mode="schedule">Schedule</button>
+          </div>
+          <div class="schedule-time-panel" id="scheduleTimePanel" hidden>
+            <label class="form-label" for="scheduledFor">Date and time</label>
+            <input class="form-input" type="datetime-local" id="scheduledFor">
+            <small id="scheduleTimezoneHint">Times use your local timezone.</small>
+            <small class="schedule-support-note">Schedule Facebook posts/photos or text-only X posts. Delivery timing depends on your hosting plan.</small>
           </div>
 
           <!-- Progress Bar -->
@@ -720,11 +732,27 @@
 
           <!-- History Card -->
           <div class="publish-card">
-            <h3 class="publish-card-title">Recent Publications</h3>
+            <div class="publication-panel-header">
+              <h3 class="publish-card-title">Posts</h3>
+              <div class="publish-mode-switch compact" role="tablist" aria-label="Posts or calendar">
+                <button type="button" class="publish-mode-btn active" data-publication-view="posts">Posts</button>
+                <button type="button" class="publish-mode-btn" data-publication-view="calendar">Calendar</button>
+              </div>
+            </div>
             <div class="history-list" id="uploadHistoryList">
               <div style="text-align:center; padding:40px 20px; color:var(--text-faint);">
-                No publications yet. Create your first post or story to start syndicating!
+                No posts yet. Create a post to get started.
               </div>
+            </div>
+            <div class="publication-calendar" id="publicationCalendar" hidden>
+              <div class="calendar-toolbar">
+                <button type="button" class="btn-icon-subtle" id="calendarPrevMonth" aria-label="Previous month">‹</button>
+                <strong id="calendarMonthLabel"></strong>
+                <button type="button" class="btn-icon-subtle" id="calendarNextMonth" aria-label="Next month">›</button>
+              </div>
+              <div class="calendar-grid calendar-weekdays" aria-hidden="true"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+              <div class="calendar-grid" id="calendarDays"></div>
+              <div class="calendar-legend"><span class="schedule-dot"></span> Scheduled <span class="published-dot"></span> Published</div>
             </div>
           </div>
         </div>

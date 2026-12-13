@@ -56,6 +56,7 @@ async function getDb() {
       db.collection("obs_commands").createIndex({ user_id: 1, status: 1, created_at: 1 }),
       db.collection("obs_commands").createIndex({ id: 1 }, { unique: true }),
       db.collection("videos").createIndex({ user_id: 1, createdAt: -1 }),
+      db.collection("videos").createIndex({ scheduleStatus: 1, scheduledAt: 1 }),
       db.collection("videos").createIndex({ id: 1 }, { unique: true })
     ]).catch(() => {
       mongoIndexesReady = false;
@@ -852,6 +853,191 @@ async function dashboard(user, req = null, res = null) {
   };
 }
 
+async function publishFacebookPost(settings, post) {
+  const pageToken = settings.pageAccessToken || settings.accessToken;
+  const pageId = settings.pageId;
+  if (!pageToken || !pageId) throw new Error("Connect a Facebook Page with Page publishing permissions before posting.");
+  const version = settings.graphVersion || "v24.0";
+  let result;
+  if (post.mediaPreview) {
+    const match = post.mediaPreview.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/);
+    if (!match) throw new Error("Facebook Feed accepts PNG, JPEG, WebP, or GIF images.");
+    const imageBytes = Buffer.from(match[2], "base64");
+    if (!imageBytes.length || imageBytes.length > 10_000_000) throw new Error("Facebook image posts must be smaller than 10 MB.");
+    const form = new FormData();
+    form.set("access_token", pageToken);
+    form.set("caption", post.description || "");
+    form.set("published", "true");
+    form.set("source", new Blob([imageBytes], { type: match[1] }), post.fileName || "post_image.jpg");
+    result = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/photos`, { method: "POST", body: form });
+  } else {
+    const message = post.description || (post.title && post.title !== "Social Post" ? post.title : "");
+    if (!message) throw new Error("Write a caption or attach an image before publishing.");
+    const form = new URLSearchParams({ message, access_token: pageToken });
+    result = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/feed`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form
+    });
+  }
+  const publishedId = result.post_id || result.id;
+  if (!publishedId) throw new Error("Facebook accepted the request without returning a post ID.");
+  return {
+    status: "published",
+    platformName: post.mediaPreview ? "Facebook Feed Photo" : "Facebook Feed Post",
+    page: settings.pageName || settings.page || "Facebook Page",
+    videoId: publishedId,
+    url: `https://www.facebook.com/${publishedId}`,
+    publishedAt: new Date().toISOString()
+  };
+}
+
+async function publishXPost(settings, post) {
+  if (!settings.accessToken) throw new Error("Connect X publishing permissions before posting.");
+  const rawHandle = String(settings.handle || settings.accountName || "creator").replace(/^@/, "");
+  const text = String(post.description || post.title || "");
+  if (!text.trim()) throw new Error("Write a caption before publishing to X.");
+  const response = await apiFetch("https://api.twitter.com/2/tweets", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${settings.accessToken}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ text: text.slice(0, 280) })
+  });
+  if (!response.data?.id) throw new Error("X accepted the request without returning a post ID.");
+  return {
+    status: "published",
+    platformName: "X Post",
+    handle: `@${rawHandle}`,
+    videoId: response.data.id,
+    url: `https://x.com/${rawHandle}/status/${response.data.id}`,
+    publishedAt: new Date().toISOString()
+  };
+}
+
+async function createVercelPostSchedule(post) {
+  if (!process.env.VERCEL) return null;
+  const { Schedules } = require("@vercel/schedules");
+  const scheduleName = `post-${post.id}`;
+  const scheduleNamespace = `user-${String(post.user_id).replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 180)}`;
+  await Schedules.create({
+    name: scheduleName,
+    namespace: scheduleNamespace,
+    target: { topic: "scheduled-posts" },
+    expression: { type: "single", at: post.scheduledAt.slice(0, 16) },
+    timezone: "UTC",
+    payload: { postId: post.id }
+  });
+  return { scheduleName, scheduleNamespace };
+}
+
+async function deleteVercelPostSchedule(post) {
+  if (!process.env.VERCEL || !post.scheduleName) return;
+  const { Schedules } = require("@vercel/schedules");
+  try {
+    await Schedules.delete({ name: post.scheduleName, namespace: post.scheduleNamespace });
+  } catch (error) {
+    if (error.code !== "not_found" && error.code !== "schedule_single_at_passed") throw error;
+  }
+}
+
+async function processScheduledPosts(targetPostId = null) {
+  const db = isMongoConfigured() ? await getDb() : null;
+  if (!db && process.env.VERCEL) return;
+  const now = new Date().toISOString();
+  const reclaimBefore = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+  let due = [];
+  if (useLocalFallback(db)) {
+    loadLocalDb();
+    due = (localDb.videos || []).filter((post) => targetPostId
+      ? post.id === targetPostId && post.scheduleStatus === "scheduled" && post.scheduledAt <= now
+      : (post.scheduleStatus === "scheduled" && post.scheduledAt <= now) ||
+        (post.scheduleStatus === "publishing" && post.scheduleStartedAt && post.scheduleStartedAt <= reclaimBefore)
+    ).slice(0, 20);
+  } else {
+    const dueFilter = targetPostId
+      ? { id: targetPostId, scheduleStatus: "scheduled", scheduledAt: { $lte: now } }
+      : { $or: [
+        { scheduleStatus: "scheduled", scheduledAt: { $lte: now } },
+        { scheduleStatus: "publishing", scheduleStartedAt: { $lte: reclaimBefore } }
+      ] };
+    due = await db.collection("videos").find(dueFilter).sort({ scheduledAt: 1 }).limit(20).toArray();
+  }
+
+  for (const post of due) {
+    const claim = crypto.randomUUID();
+    if (useLocalFallback(db)) {
+      const target = (localDb.videos || []).find((item) => item.id === post.id && (
+        item.scheduleStatus === "scheduled" || (item.scheduleStatus === "publishing" && item.scheduleStartedAt && item.scheduleStartedAt <= reclaimBefore)
+      ));
+      if (!target) continue;
+      target.scheduleStatus = "publishing";
+      target.scheduleClaim = claim;
+      target.scheduleStartedAt = now;
+      saveLocalDb();
+    } else {
+      const claimed = await db.collection("videos").updateOne(
+        { id: post.id, user_id: post.user_id, $or: [
+          { scheduleStatus: "scheduled", scheduledAt: { $lte: now } },
+          { scheduleStatus: "publishing", scheduleStartedAt: { $lte: reclaimBefore } }
+        ] },
+        { $set: { scheduleStatus: "publishing", scheduleClaim: claim, scheduleStartedAt: now } }
+      );
+      if (!claimed.modifiedCount) continue;
+    }
+
+    const settings = await getSettings(post.user_id);
+    const platforms = { ...(post.platforms || {}) };
+    for (const name of Object.keys(platforms)) {
+      if (platforms[name]?.status !== "scheduled") continue;
+      try {
+        platforms[name] = name === "facebook"
+          ? await publishFacebookPost(settings.facebook || {}, post)
+          : name === "x"
+            ? await publishXPost(settings.x || {}, post)
+            : { status: "failed", error: `Scheduled publishing is not supported for ${name}.` };
+      } catch (error) {
+        platforms[name] = { status: "failed", error: error.message };
+      }
+    }
+    const destinationStates = Object.values(platforms).map((platform) => platform.status);
+    const scheduleStatus = destinationStates.length && destinationStates.every((status) => status === "published")
+      ? "published"
+      : destinationStates.some((status) => status === "published") ? "partial" : "failed";
+    const update = {
+      scheduleStatus,
+      scheduleClaim: null,
+      scheduleStartedAt: null,
+      platforms,
+      ...(scheduleStatus === "published" || scheduleStatus === "partial" ? { publishedAt: new Date().toISOString() } : {}),
+      ...(scheduleStatus === "failed" ? { scheduleError: Object.values(platforms).map((p) => p.error).filter(Boolean).join("; ") } : {})
+    };
+    if (useLocalFallback(db)) {
+      const target = (localDb.videos || []).find((item) => item.id === post.id && item.scheduleClaim === claim);
+      if (target) Object.assign(target, update);
+      saveLocalDb();
+    } else {
+      await db.collection("videos").updateOne({ id: post.id, user_id: post.user_id, scheduleClaim: claim }, { $set: update });
+    }
+  }
+  return due.length;
+}
+
+async function processScheduledPostById(postId) {
+  const id = String(postId || "");
+  if (!id) throw new Error("Scheduled post ID is missing");
+  const db = isMongoConfigured() ? await getDb() : null;
+  if (process.env.VERCEL && !db) throw new Error("MONGODB_URI is required to deliver scheduled posts");
+  let post;
+  if (useLocalFallback(db)) {
+    loadLocalDb();
+    post = (localDb.videos || []).find((item) => item.id === id);
+  } else {
+    post = await db.collection("videos").findOne({ id });
+  }
+  if (!post || post.scheduleStatus !== "scheduled") return 0;
+  if (new Date(post.scheduledAt).getTime() > Date.now()) throw new Error("Scheduled delivery arrived early; retry after the scheduled time");
+  return processScheduledPosts(id);
+}
+
 async function handleApi(req, res, url) {
   if (req.method === "GET" && url.pathname === "/api/health") {
     const isMongo = isMongoConfigured();
@@ -1499,7 +1685,7 @@ async function handleApi(req, res, url) {
         } else if (platform === "facebook") {
           settings.facebook.autoConnected = Boolean(settings.facebook.pageId && settings.facebook.pageAccessToken);
           if (!settings.facebook.autoConnected) {
-            callbackNotice = `Facebook login completed, but Meta did not grant Page access${pagesError ? `: ${pagesError}` : "."} Add a Page ID and Page Access Token in Facebook settings, or enable Page permissions for this Meta app.`;
+            callbackNotice = `Facebook login succeeded, but this Meta app did not grant Page publishing access${pagesError ? `: ${pagesError}` : "."} Enable pages_show_list, pages_read_engagement, and pages_manage_posts in Meta Developers and request them with FACEBOOK_OAUTH_SCOPES, then reconnect. Page discovery and token storage will be automatic after Meta grants them.`;
           }
         } else {
           throw new Error("No Facebook Pages were returned. Confirm that your account has Page access, then reconnect and grant Page permissions.");
@@ -1863,6 +2049,59 @@ async function handleApi(req, res, url) {
     const videos = await db.collection("videos").find({ user_id: user.id }).sort({ createdAt: -1 }).limit(100).toArray();
     return json(res, 200, { ok: true, videos });
   }
+  if (req.method === "POST" && url.pathname === "/api/videos/schedule") {
+    const body = await readBody(req);
+    const kind = String(body.kind || "post");
+    const description = String(body.description || "").trim();
+    const selected = Array.isArray(body.platforms) ? [...new Set(body.platforms)] : [];
+    const scheduledAt = new Date(body.scheduledAt);
+    if (kind !== "post") return json(res, 400, { error: "Scheduling currently supports text and image feed posts." });
+    if (!selected.length || selected.some((platform) => !["facebook", "x"].includes(platform))) return json(res, 400, { error: "Scheduled publishing currently supports Facebook and X only." });
+    if (selected.includes("x") && body.mediaPreview) return json(res, 400, { error: "Scheduled X posts currently support text only. Remove the image or schedule Facebook by itself." });
+    if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() < Date.now() + 60_000) return json(res, 400, { error: "Choose a schedule time at least one minute in the future." });
+    if (scheduledAt.getTime() > Date.now() + 365 * 24 * 60 * 60 * 1000) return json(res, 400, { error: "Posts can be scheduled up to one year ahead." });
+    if (!description && !body.mediaPreview) return json(res, 400, { error: "Write a caption or attach an image before scheduling." });
+    if (process.env.VERCEL && (!isMongoConfigured() || !db)) return json(res, 503, { error: "Scheduled posts need a working persistent database. Add or repair MONGODB_URI in Vercel Project Settings, then redeploy." });
+    const settings = await getSettings(user.id, req);
+    if (selected.includes("facebook") && (!settings.facebook?.pageId || !(settings.facebook?.pageAccessToken || settings.facebook?.accessToken))) {
+      return json(res, 400, { error: "Connect a Facebook Page with publishing permission before scheduling." });
+    }
+    if (selected.includes("x") && !settings.x?.accessToken) return json(res, 400, { error: "Connect X publishing before scheduling to X." });
+    const title = String(body.title && body.title !== "Social Post" ? body.title : (description.slice(0, 45) || "Social Post")).trim();
+    const post = {
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      kind: "post",
+      title,
+      description,
+      fileName: String(body.fileName || "post_image.jpg"),
+      mediaPreview: typeof body.mediaPreview === "string" ? body.mediaPreview : null,
+      mediaType: body.mediaType || (body.mediaPreview ? "image" : "text"),
+      platforms: Object.fromEntries(selected.map((platform) => [platform, {
+        status: "scheduled",
+        platformName: platform === "facebook" ? "Facebook Feed Post" : "X Post",
+        ...(platform === "facebook" ? { page: settings.facebook.pageName || settings.facebook.page || "Facebook Page" } : {})
+      }])),
+      scheduleStatus: "scheduled",
+      scheduledAt: scheduledAt.toISOString(),
+      createdAt: new Date().toISOString()
+    };
+    try {
+      const remoteSchedule = await createVercelPostSchedule(post);
+      if (remoteSchedule) Object.assign(post, remoteSchedule);
+      if (useLocalFallback(db)) {
+        localDb.videos = localDb.videos || [];
+        localDb.videos.unshift(post);
+        saveLocalDb();
+      } else {
+        await db.collection("videos").insertOne(post);
+      }
+    } catch (error) {
+      try { await deleteVercelPostSchedule(post); } catch (_) {}
+      return json(res, 503, { error: `Could not create the scheduled delivery job: ${error.message}` });
+    }
+    return json(res, 201, { ok: true, video: post });
+  }
   if (req.method === "POST" && url.pathname === "/api/videos/upload") {
     const body = await readBody(req);
     const kind = ["post", "story", "video"].includes(body.kind) ? body.kind : "video";
@@ -1889,152 +2128,49 @@ async function handleApi(req, res, url) {
     const settings = await getSettings(user.id, req);
     const platforms = {};
     const now = new Date().toISOString();
-    const randId = () => crypto.randomBytes(6).toString("base64url").replace(/[^a-zA-Z0-9]/g, "").slice(0, 8);
-
     for (const p of requested) {
       if (p === "youtube") {
-        let videoId = "yt_" + randId();
-        if (settings.youtube?.refreshToken) {
-          try {
-            await refreshOAuthToken("youtube", settings);
-          } catch (_) {}
-        }
-        const isPost = kind === "post";
         platforms.youtube = {
-          status: "published",
-          platformName: isPost ? "YouTube Community Post" : "YouTube Shorts / VOD",
-          channel: settings.youtube?.accountName || settings.youtube?.channel || "Rezanur Live",
-          videoId,
-          url: isPost ? `https://www.youtube.com/post/${videoId}` : `https://www.youtube.com/watch?v=${videoId}`,
-          publishedAt: now
+          status: "failed",
+          platformName: "YouTube",
+          error: "Publishing YouTube Community posts and videos is not available in this app yet."
         };
       }
       if (p === "facebook") {
-        const pageToken = settings.facebook?.pageAccessToken || settings.facebook?.accessToken;
-        const pageId = settings.facebook?.pageId;
-        const version = settings.facebook?.graphVersion || "v24.0";
         if (kind !== "post") return json(res, 400, { error: "Facebook Feed publishing currently supports text and image posts only." });
-        if (!pageToken || !pageId) {
-          return json(res, 400, { error: "Connect a Facebook Page with Page publishing permissions before posting." });
-        }
-
-        let fbRes;
         try {
-          if (body.mediaPreview) {
-            if (typeof body.mediaPreview !== "string") return json(res, 400, { error: "Facebook image data is invalid. Re-select the image and try again." });
-            const imageMatch = body.mediaPreview.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/);
-            if (!imageMatch) return json(res, 400, { error: "Facebook Feed accepts PNG, JPEG, WebP, or GIF images." });
-            const imageBytes = Buffer.from(imageMatch[2], "base64");
-            if (!imageBytes.length || imageBytes.length > 10_000_000) {
-              return json(res, 413, { error: "Facebook image posts must be smaller than 10 MB." });
-            }
-            const form = new FormData();
-            form.set("access_token", pageToken);
-            form.set("caption", description);
-            form.set("published", "true");
-            form.set("source", new Blob([imageBytes], { type: imageMatch[1] }), fileName);
-            fbRes = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/photos`, {
-              method: "POST",
-              body: form
-            });
-          } else {
-            const message = description || (title !== "Social Post" ? title : "");
-            if (!message) return json(res, 400, { error: "Write a caption or attach an image before publishing." });
-            const form = new URLSearchParams({ message, access_token: pageToken });
-            fbRes = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/feed`, {
-              method: "POST",
-              headers: { "Content-Type": "application/x-www-form-urlencoded" },
-              body: form
-            });
-          }
+          platforms.facebook = await publishFacebookPost(settings.facebook || {}, { description, title, mediaPreview: body.mediaPreview, fileName });
         } catch (err) {
           return json(res, 502, { error: `Facebook rejected the post: ${err.message}` });
         }
-
-        const publishedId = fbRes.post_id || fbRes.id;
-        if (!publishedId) return json(res, 502, { error: "Facebook accepted the request without returning a post ID." });
-        platforms.facebook = {
-          status: "published",
-          platformName: body.mediaPreview ? "Facebook Feed Photo" : "Facebook Feed Post",
-          page: settings.facebook.pageName || settings.facebook.page || "Facebook Page",
-          videoId: publishedId,
-          url: `https://www.facebook.com/${publishedId}`,
-          publishedAt: now
-        };
       }
       if (p === "twitch") {
-        const videoId = "tw_" + Math.floor(1000000000 + Math.random() * 9000000000);
         platforms.twitch = {
-          status: "published",
-          platformName: "Twitch Highlights & VODs",
-          channel: settings.twitch?.accountName || settings.twitch?.channel || "Twitch Channel",
-          videoId,
-          url: `https://www.twitch.tv/videos/${videoId}`,
-          publishedAt: now
+          status: "failed",
+          platformName: "Twitch",
+          error: "Twitch does not support publishing feed posts from this app."
         };
       }
       if (p === "tiktok") {
-        const videoId = "tt_" + Math.floor(7000000000000000000 + Math.random() * 1000000000000000000);
-        const isStory = kind === "story";
-        const isPost = kind === "post";
-        const rawHandle = String(settings.tiktok?.handle || settings.tiktok?.accountName || "creator").replace(/^@/, "");
         platforms.tiktok = {
-          status: "published",
-          platformName: isStory ? "TikTok Story" : isPost ? "TikTok Photo Mode" : "TikTok Shorts",
-          handle: `@${rawHandle}`,
-          videoId,
-          url: isStory ? `https://www.tiktok.com/@${rawHandle.toLowerCase()}/story/${videoId}` : isPost ? `https://www.tiktok.com/@${rawHandle.toLowerCase()}/photo/${videoId}` : `https://www.tiktok.com/@${rawHandle.toLowerCase()}/video/${videoId}`,
-          publishedAt: now
+          status: "failed",
+          platformName: "TikTok",
+          error: "TikTok publishing is not configured in this app yet."
         };
       }
       if (p === "instagram") {
-        const videoId = "ig_" + randId();
-        const isStory = kind === "story";
-        const isPost = kind === "post";
-        const rawHandle = String(settings.instagram?.handle || settings.instagram?.accountName || "creator").replace(/^@/, "");
         platforms.instagram = {
-          status: "published",
-          platformName: isStory ? "Instagram Story" : isPost ? "Instagram Feed Photo" : "Instagram Reels",
-          handle: rawHandle ? `@${rawHandle}` : null,
-          videoId,
-          url: isStory ? `https://www.instagram.com/stories/${rawHandle}` : isPost ? `https://www.instagram.com/p/${videoId}` : `https://www.instagram.com/reel/${videoId}`,
-          publishedAt: now
+          status: "failed",
+          platformName: "Instagram",
+          error: "Instagram publishing is not configured in this app yet."
         };
       }
       if (p === "x") {
-        let publishedId = null;
-        let publishedUrl = null;
-        const rawHandle = String(settings.x?.handle || settings.x?.accountName || "creator").replace(/^@/, "");
-
-        if (settings.x?.accessToken) {
-          try {
-            const tweetText = (title ? `${title}\n\n${description}` : description).slice(0, 280);
-            const xRes = await apiFetch("https://api.twitter.com/2/tweets", {
-              method: "POST",
-              headers: {
-                "Authorization": `Bearer ${settings.x.accessToken}`,
-                "Content-Type": "application/json"
-              },
-              body: JSON.stringify({ text: tweetText })
-            });
-            if (xRes.data?.id) {
-              publishedId = xRes.data.id;
-              publishedUrl = `https://x.com/${rawHandle}/status/${xRes.data.id}`;
-            }
-          } catch (err) {
-            console.warn("X tweet publish notice:", err.message);
-          }
+        try {
+          platforms.x = await publishXPost(settings.x || {}, { title, description });
+        } catch (err) {
+          platforms.x = { status: "failed", platformName: "X", error: err.message };
         }
-
-        const videoId = publishedId || ("x_" + Math.floor(1800000000000000000 + Math.random() * 100000000000000000));
-        platforms.x = {
-          status: "published",
-          platformName: kind === "post" ? "X (Twitter) Post" : "X Video Broadcast",
-          handle: `@${rawHandle}`,
-          videoId,
-          url: publishedUrl || `https://x.com/${rawHandle}/status/${videoId}`,
-          publishedAt: now
-        };
       }
     }
 
@@ -2071,10 +2207,20 @@ async function handleApi(req, res, url) {
   if (req.method === "DELETE" && videoDeleteMatch) {
     const videoId = videoDeleteMatch[1];
     if (useLocalFallback(db)) {
-      localDb.videos = (localDb.videos || []).filter((v) => !(v.id === videoId && v.user_id === user.id));
+      const scheduled = (localDb.videos || []).find((v) => v.id === videoId && v.user_id === user.id && v.scheduleStatus === "scheduled");
+      if (!scheduled) return json(res, 400, { error: "Only pending scheduled posts can be cancelled." });
+      scheduled.scheduleStatus = "cancelled";
       saveLocalDb();
+      try { await deleteVercelPostSchedule(scheduled); } catch (error) { return json(res, 503, { error: `Post cancelled locally, but its Vercel schedule could not be removed: ${error.message}` }); }
     } else {
-      await db.collection("videos").deleteOne({ id: videoId, user_id: user.id });
+      const cancelled = await db.collection("videos").findOneAndUpdate(
+        { id: videoId, user_id: user.id, scheduleStatus: "scheduled" },
+        { $set: { scheduleStatus: "cancelled", cancelledAt: new Date().toISOString() } },
+        { returnDocument: "after" }
+      );
+      const scheduled = cancelled?.value || cancelled;
+      if (!scheduled) return json(res, 400, { error: "Only pending scheduled posts can be cancelled." });
+      try { await deleteVercelPostSchedule(scheduled); } catch (error) { return json(res, 503, { error: `Post cancelled locally, but its Vercel schedule could not be removed: ${error.message}` }); }
     }
     return json(res, 200, { ok: true });
   }
@@ -2113,7 +2259,7 @@ async function requestHandler(req, res) {
   }
 }
 
-module.exports = requestHandler;
+module.exports = Object.assign(requestHandler, { processScheduledPostById });
 
 if (require.main === module) {
   const server = http.createServer(requestHandler);
@@ -2162,4 +2308,6 @@ if (require.main === module) {
     throw error;
   });
   server.listen(PORT, "0.0.0.0", () => console.log(`Stream Command Center: http://localhost:${PORT}`));
+  const scheduleTimer = setInterval(() => processScheduledPosts().catch((error) => console.error("Scheduled post worker failed:", error.message)), 15000);
+  scheduleTimer.unref();
 }

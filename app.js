@@ -15,6 +15,7 @@ const state = {
   replyTarget: null,
   pollTimer: null,
   obsTimer: null,
+  historyTimer: null,
   obsStreaming: false,
   obsRecording: false,
   obsMuted: false,
@@ -151,6 +152,8 @@ function setSignedIn(user) {
   state.pollTimer = setInterval(refreshDashboard, 1200);
 
   loadVideosHistory();
+  clearInterval(state.historyTimer);
+  state.historyTimer = setInterval(loadVideosHistory, 30000);
   fetchObsPairingCode();
   pollObsState();
   clearInterval(state.obsTimer);
@@ -161,6 +164,7 @@ function setSignedOut() {
   state.user = null;
   clearInterval(state.pollTimer);
   clearInterval(state.obsTimer);
+  clearInterval(state.historyTimer);
   $("#authView").style.display = "flex";
   $("#workspaceView").style.display = "none";
   $("#mainNavTabs").style.display = "none";
@@ -743,12 +747,85 @@ $("#chatComposeForm")?.addEventListener("submit", async (e) => {
 const studioState = {
   postType: "post", // "post" | "story" | "video"
   previewPlatform: "facebook", // "facebook" | "instagram" | "x" | "story"
+  publishMode: "now",
+  publicationView: "posts",
+  calendarMonth: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+  historyItems: [],
   selectedFile: null,
   mediaDataUrl: null,
   mediaType: "none", // "image" | "video" | "none"
   storyGradient: "linear-gradient(135deg, #6366f1, #a855f7)",
   storyLink: ""
 };
+
+function localDateTimeValue(date) {
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 16);
+}
+
+function setPublishMode(mode) {
+  const nextMode = mode === "schedule" ? "schedule" : "now";
+  if (nextMode !== studioState.publishMode) {
+    if (nextMode === "schedule") {
+      studioState.savedPlatformSelection = $$('input[name="pubPlat"]:checked').map((input) => input.value);
+    } else if (studioState.savedPlatformSelection) {
+      $$('input[name="pubPlat"]').forEach((input) => { input.checked = studioState.savedPlatformSelection.includes(input.value); });
+      studioState.savedPlatformSelection = null;
+    }
+  }
+  studioState.publishMode = nextMode;
+  const scheduledTargets = (studioState.savedPlatformSelection || ["facebook"]).filter((name) => ["facebook", "x"].includes(name));
+  if (studioState.publishMode === "schedule" && !scheduledTargets.length) scheduledTargets.push("facebook");
+  $$('input[name="pubPlat"]').forEach((input) => {
+    if (studioState.publishMode === "schedule") {
+      input.checked = scheduledTargets.includes(input.value);
+      input.disabled = !["facebook", "x"].includes(input.value);
+    } else {
+      input.disabled = false;
+    }
+  });
+  $$("[data-publish-mode]").forEach((button) => button.classList.toggle("active", button.dataset.publishMode === studioState.publishMode));
+  const schedulePanel = $("#scheduleTimePanel");
+  if (schedulePanel) schedulePanel.hidden = studioState.publishMode !== "schedule";
+  const dateInput = $("#scheduledFor");
+  if (dateInput && studioState.publishMode === "schedule") {
+    dateInput.min = localDateTimeValue(new Date(Date.now() + 60 * 1000));
+    if (!dateInput.value) {
+      const defaultTime = new Date(Date.now() + 10 * 60 * 1000);
+      defaultTime.setSeconds(0, 0);
+      dateInput.value = localDateTimeValue(defaultTime);
+    }
+  }
+  const submitText = $("#btnSubmitPublishText");
+  if (submitText) submitText.textContent = studioState.publishMode === "schedule" ? "Schedule Post" : "Publish Post Across Selected Platforms";
+}
+
+function setPublicationView(view) {
+  studioState.publicationView = view === "calendar" ? "calendar" : "posts";
+  $("[data-publication-view='posts']")?.classList.toggle("active", studioState.publicationView === "posts");
+  $("[data-publication-view='calendar']")?.classList.toggle("active", studioState.publicationView === "calendar");
+  const posts = $("#uploadHistoryList");
+  const calendar = $("#publicationCalendar");
+  if (posts) posts.hidden = studioState.publicationView !== "posts";
+  if (calendar) calendar.hidden = studioState.publicationView !== "calendar";
+  if (studioState.publicationView === "calendar") renderPublicationCalendar();
+}
+
+$$("[data-publish-mode]").forEach((button) => button.addEventListener("click", () => {
+  if (button.dataset.publishMode === "schedule" && studioState.postType !== "post") {
+    setPostType("post");
+  }
+  setPublishMode(button.dataset.publishMode);
+}));
+$$("[data-publication-view]").forEach((button) => button.addEventListener("click", () => setPublicationView(button.dataset.publicationView)));
+$("#calendarPrevMonth")?.addEventListener("click", () => {
+  studioState.calendarMonth = new Date(studioState.calendarMonth.getFullYear(), studioState.calendarMonth.getMonth() - 1, 1);
+  renderPublicationCalendar();
+});
+$("#calendarNextMonth")?.addEventListener("click", () => {
+  studioState.calendarMonth = new Date(studioState.calendarMonth.getFullYear(), studioState.calendarMonth.getMonth() + 1, 1);
+  renderPublicationCalendar();
+});
 
 const dropzone = $("#fileDropzone");
 const mediaFileInput = $("#mediaFileInput");
@@ -776,6 +853,9 @@ function setPostType(type) {
   const isPost = type === "post";
   const isStory = type === "story";
   const isVideo = type === "video";
+  const scheduleButton = $("[data-publish-mode='schedule']");
+  if (scheduleButton) scheduleButton.disabled = !isPost;
+  if (!isPost && studioState.publishMode === "schedule") setPublishMode("now");
 
   if ($("#groupTitle")) $("#groupTitle").style.display = isVideo ? "flex" : "none";
   if ($("#storyBgGroup")) $("#storyBgGroup").style.display = isStory ? "flex" : "none";
@@ -827,9 +907,9 @@ function setPostType(type) {
 
   $$('input[name="pubPlat"]').forEach((cb) => {
     if (isStory) {
-      cb.checked = ["facebook", "instagram", "tiktok"].includes(cb.value);
+      cb.checked = ["facebook"].includes(cb.value);
     } else if (isPost) {
-      cb.checked = ["facebook", "instagram", "x", "youtube"].includes(cb.value);
+      cb.checked = ["facebook"].includes(cb.value);
     } else {
       cb.checked = true;
     }
@@ -1050,6 +1130,7 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
   const type = studioState.postType;
   const isVideo = type === "video";
   const isStory = type === "story";
+  const isScheduled = studioState.publishMode === "schedule";
   const title = uploadTitle?.value.trim() || (isStory ? "24h Story" : "Social Post");
   const desc = uploadDesc?.value.trim() || "";
 
@@ -1070,6 +1151,24 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
     showToast("Please select at least 1 destination platform");
     return;
   }
+  if (isScheduled && type !== "post") {
+    showToast("Scheduling currently supports feed posts only.");
+    return;
+  }
+  if (isScheduled && selectedPlats.some((platform) => !["facebook", "x"].includes(platform))) {
+    showToast("Scheduled publishing currently supports Facebook and X.");
+    return;
+  }
+  if (isScheduled && selectedPlats.includes("x") && studioState.mediaDataUrl) {
+    showToast("Scheduled X posts currently support text only. Remove the image to continue.");
+    return;
+  }
+  const scheduledFor = $("#scheduledFor")?.value;
+  if (isScheduled && (!scheduledFor || new Date(scheduledFor).getTime() < Date.now() + 60_000)) {
+    showToast("Choose a schedule time at least one minute in the future.");
+    $("#scheduledFor")?.focus();
+    return;
+  }
 
   const fileName = studioState.selectedFile?.name || (isVideo ? `${title.toLowerCase().replace(/\s+/g, "_")}.mp4` : "post_image.jpg");
   const fileSize = studioState.selectedFile?.size || (isVideo ? 14800000 : 850000);
@@ -1087,7 +1186,7 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
   }, 400);
 
   try {
-    await api("/api/videos/upload", {
+    const result = await api(isScheduled ? "/api/videos/schedule" : "/api/videos/upload", {
       method: "POST",
       body: JSON.stringify({
         kind: type,
@@ -1098,13 +1197,21 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
         fileSize,
         mediaPreview: studioState.mediaDataUrl,
         mediaType: studioState.mediaType,
-        storyOptions: isStory ? { bgGradient: studioState.storyGradient, linkUrl: storyLinkInput?.value.trim() } : null
+        storyOptions: isStory ? { bgGradient: studioState.storyGradient, linkUrl: storyLinkInput?.value.trim() } : null,
+        scheduledAt: isScheduled ? new Date(scheduledFor).toISOString() : null
       })
     });
 
     if (pFill) pFill.style.width = "100%";
-    if (pText) pText.textContent = `${isStory ? "Story" : isVideo ? "Video" : "Post"} successfully published!`;
-    showToast(`✓ Published ${type} across ${selectedPlats.length} platforms!`);
+    if (pText) pText.textContent = isScheduled ? "Post scheduled successfully" : `${isStory ? "Post" : isVideo ? "Video" : "Post"} processed`;
+    if (isScheduled) {
+      showToast(`✓ Scheduled for ${new Date(result.video.scheduledAt).toLocaleString()}`);
+    } else {
+      const outcomes = Object.values(result.video?.platforms || {});
+      const sent = outcomes.filter((item) => item.status === "published").length;
+      const failed = outcomes.filter((item) => item.status === "failed").length;
+      showToast(failed ? `${sent} posted, ${failed} not posted. See each destination for details.` : `✓ Published to ${sent} destination${sent === 1 ? "" : "s"}.`);
+    }
 
     setTimeout(() => {
       pBox?.classList.remove("active");
@@ -1126,22 +1233,30 @@ async function loadVideosHistory() {
   if (!container) return;
   try {
     const { videos } = await api("/api/videos");
+    studioState.historyItems = videos || [];
     if (!videos || !videos.length) {
       container.innerHTML = `<div style="text-align:center; padding:40px 20px; color:var(--text-faint);">No publications yet. Create your first post or story to start syndicating!</div>`;
+      if (studioState.publicationView === "calendar") renderPublicationCalendar();
       return;
     }
     container.innerHTML = videos.map((v) => {
-      const timeStr = new Date(v.createdAt).toLocaleDateString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+      const timeValue = v.scheduleStatus === "published" ? (v.publishedAt || v.scheduledAt || v.createdAt) : (v.scheduledAt || v.createdAt);
+      const timeStr = new Date(timeValue).toLocaleDateString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
       const plats = Object.entries(v.platforms || {}).map(([pKey, pObj]) => {
-        const legacyFacebookPlaceholder = pKey === "facebook" && String(pObj.videoId || "").startsWith("fb_");
-        if (pObj.status === "failed" || legacyFacebookPlaceholder) {
-          return `<span class="comment-platform-pill ${pKey}" title="This post was not confirmed on ${escapeHtml(pKey)}" style="opacity:0.65; cursor:default;">${escapeHtml(pKey)} · not posted</span>`;
+        const legacyPrefixes = { facebook: "fb_", youtube: "yt_", twitch: "tw_", tiktok: "tt_", instagram: "ig_", x: "x_" };
+        const legacyPlaceholder = legacyPrefixes[pKey] && String(pObj.videoId || "").startsWith(legacyPrefixes[pKey]);
+        if (pObj.status === "scheduled") return `<span class="comment-platform-pill ${pKey}" title="Scheduled for ${escapeHtml(timeStr)}">${escapeHtml(pKey)} · scheduled</span>`;
+        if (pObj.status === "failed" || legacyPlaceholder) {
+          return `<span class="comment-platform-pill ${pKey}" title="${escapeHtml(pObj.error || `This post was not confirmed on ${pKey}`)}" style="opacity:0.65; cursor:default;">${escapeHtml(pKey)} · not posted</span>`;
         }
         const url = pObj.url || "#";
         return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="comment-platform-pill ${pKey}" title="View on ${pKey}">${pKey} ↗</a>`;
       }).join(" ");
 
       const kind = v.kind || "video";
+      const isScheduled = v.scheduleStatus === "scheduled" || v.scheduleStatus === "publishing";
+      const statusLabel = v.scheduleStatus === "scheduled" ? "Scheduled" : v.scheduleStatus === "publishing" ? "Publishing" : v.scheduleStatus === "failed" ? "Failed" : v.scheduleStatus === "cancelled" ? "Cancelled" : v.scheduleStatus === "partial" ? "Partially published" : v.scheduleStatus === "published" ? "Published" : "";
+      const cancelButton = v.scheduleStatus === "scheduled" ? `<button type="button" class="cancel-scheduled-btn" data-cancel-scheduled="${escapeHtml(v.id)}">Cancel</button>` : "";
       const thumbHtml = v.mediaPreview
         ? `<div style="width:44px; height:44px; border-radius:6px; overflow:hidden; flex-shrink:0; background:#000;"><img src="${escapeHtml(v.mediaPreview)}" style="width:100%; height:100%; object-fit:cover;"></div>`
         : `<div style="width:44px; height:44px; border-radius:6px; background:var(--card-elevated); display:flex; align-items:center; justify-content:center; font-size:18px; flex-shrink:0;">${kind === "story" ? "📸" : kind === "post" ? "📝" : "🎬"}</div>`;
@@ -1156,16 +1271,87 @@ async function loadVideosHistory() {
                   <span class="pub-type-badge ${kind}">${kind}</span>
                   <span class="history-title" style="white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">${escapeHtml(v.title || v.description || "Untitled")}</span>
                 </div>
-                <span class="history-time">${timeStr}</span>
+                <span class="history-time">${isScheduled ? `Scheduled · ${timeStr}` : statusLabel ? `${statusLabel} · ${timeStr}` : timeStr}</span>
               </div>
               <div class="history-platforms" style="margin-top:6px;">${plats}</div>
+              ${v.scheduleError ? `<small class="schedule-error">${escapeHtml(v.scheduleError)}</small>` : ""}
+              ${cancelButton}
             </div>
           </div>
         </div>
       `;
     }).join("");
+    if (studioState.publicationView === "calendar") renderPublicationCalendar();
   } catch (_) {}
 }
+
+function renderPublicationCalendar() {
+  const daysEl = $("#calendarDays");
+  const monthLabel = $("#calendarMonthLabel");
+  if (!daysEl || !monthLabel) return;
+  const year = studioState.calendarMonth.getFullYear();
+  const month = studioState.calendarMonth.getMonth();
+  monthLabel.textContent = studioState.calendarMonth.toLocaleDateString([], { month: "long", year: "numeric" });
+  const first = new Date(year, month, 1);
+  const start = new Date(year, month, 1 - first.getDay());
+  const today = new Date();
+  const eventsByDay = new Map();
+  studioState.historyItems.forEach((item) => {
+    const rawDate = item.scheduleStatus === "published" ? (item.publishedAt || item.scheduledAt || item.createdAt) : (item.scheduledAt || item.publishedAt || item.createdAt);
+    if (!rawDate) return;
+    const date = new Date(rawDate);
+    const key = `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+    if (!eventsByDay.has(key)) eventsByDay.set(key, []);
+    eventsByDay.get(key).push(item);
+  });
+  daysEl.innerHTML = Array.from({ length: 42 }, (_, index) => {
+    const day = new Date(start.getFullYear(), start.getMonth(), start.getDate() + index);
+    const key = `${day.getFullYear()}-${day.getMonth()}-${day.getDate()}`;
+    const items = eventsByDay.get(key) || [];
+    const dateKey = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+    const events = items.slice(0, 2).map((item) => {
+      const title = item.title || item.description || "Post";
+      const legacyPrefixes = { facebook: "fb_", youtube: "yt_", twitch: "tw_", tiktok: "tt_", instagram: "ig_", x: "x_" };
+      const published = item.scheduleStatus === "published" || item.scheduleStatus === "partial" || (!item.scheduleStatus && Object.entries(item.platforms || {}).some(([name, platform]) =>
+        platform.status === "published" && !(legacyPrefixes[name] && String(platform.videoId || "").startsWith(legacyPrefixes[name]))
+      ));
+      const statusClass = item.scheduleStatus === "failed" ? "failed" : item.scheduleStatus === "cancelled" ? "cancelled" : item.scheduleStatus === "partial" ? "partial" : published ? "published" : "";
+      return `<span class="calendar-event ${statusClass}" title="${escapeHtml(title)}">${escapeHtml(title)}</span>`;
+    }).join("");
+    const extra = items.length > 2 ? `<span class="calendar-more">+${items.length - 2} more</span>` : "";
+    const isToday = day.toDateString() === today.toDateString();
+    return `<button type="button" class="calendar-day ${day.getMonth() !== month ? "outside" : ""} ${isToday ? "today" : ""}" data-calendar-date="${dateKey}" aria-label="${escapeHtml(day.toLocaleDateString())}, ${items.length} posts"><span class="calendar-day-number">${day.getDate()}</span>${events}${extra}</button>`;
+  }).join("");
+}
+
+$("#calendarDays")?.addEventListener("click", (event) => {
+  const dayButton = event.target.closest("[data-calendar-date]");
+  if (!dayButton) return;
+  const [year, month, day] = dayButton.dataset.calendarDate.split("-").map(Number);
+  const date = new Date(year, month - 1, day, 10, 0, 0, 0);
+  if (date.getTime() < Date.now() + 60_000) {
+    showToast("Choose a future date to schedule a post.");
+    return;
+  }
+  setPostType("post");
+  setPublishMode("schedule");
+  $("#scheduledFor").value = localDateTimeValue(date);
+  $("#uploadDesc")?.focus();
+});
+
+$("#uploadHistoryList")?.addEventListener("click", async (event) => {
+  const cancelButton = event.target.closest("[data-cancel-scheduled]");
+  if (!cancelButton) return;
+  cancelButton.disabled = true;
+  try {
+    await api(`/api/videos/${encodeURIComponent(cancelButton.dataset.cancelScheduled)}`, { method: "DELETE" });
+    showToast("Scheduled post cancelled.");
+    loadVideosHistory();
+  } catch (error) {
+    cancelButton.disabled = false;
+    showToast(error.message);
+  }
+});
 
 // =========================================================================
 // ALERT BOX & OVERLAYS
@@ -1588,25 +1774,29 @@ async function openPlatformConfigModal(platform) {
             <span style="font-size:12px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Meta OAuth 2.0 (Page Connected)</span>
             ${isConnected ? `<span class="oauth-user-badge">● Connected Page: ${escapeHtml(pageDisplayName)}</span>` : `<span style="font-size:11px; color:var(--text-faint);">Not Connected</span>`}
           </div>
-          <p style="font-size:12px; color:var(--text-muted); margin:0;">Sign in with Meta, then provide a Page ID and Page access token if this app cannot request Page permissions.</p>
+          <p style="font-size:12px; color:var(--text-muted); margin:0;">Sign in with Meta and approve Page access. When the Meta app is configured correctly, this app discovers your Pages and saves the publishing access automatically.</p>
           <a href="/auth/facebook" class="btn-oauth facebook">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
             <span>${isConnected ? "Re-authorize Meta Account" : "Connect Meta Account (OAuth 2.0)"}</span>
           </a>
         </div>
-        <div class="form-group">
-          <label class="form-label">Facebook Page Name</label>
-          <input type="text" class="form-input" name="page" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.page || pData.pageName || "")}">
-        </div>
-        <div class="form-group">
-          <label class="form-label">Facebook Page ID</label>
-          <input type="text" class="form-input" name="pageId" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.pageId || "")}">
-        </div>
-        <div class="form-group">
-          <label class="form-label">Facebook Page Access Token</label>
-          <input type="password" class="form-input" name="pageAccessToken" placeholder="${pData.pageAccessTokenSaved ? "Saved token — leave blank to keep it" : "Paste a Page access token"}" autocomplete="new-password">
-          <small style="color:var(--text-faint);">Token is stored encrypted. It needs Page publishing permission.</small>
-        </div>
+        <details class="advanced-token-setup">
+          <summary>Advanced setup: manually enter Page credentials</summary>
+          <p>Most users should connect through Meta above. Only use these fields if you manage this Meta app and have a Page token with publishing permission.</p>
+          <div class="form-group">
+            <label class="form-label">Facebook Page Name</label>
+            <input type="text" class="form-input" name="page" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.page || pData.pageName || "")}">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Facebook Page ID</label>
+            <input type="text" class="form-input" name="pageId" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.pageId || "")}">
+          </div>
+          <div class="form-group">
+            <label class="form-label">Facebook Page Access Token</label>
+            <input type="password" class="form-input" name="pageAccessToken" placeholder="${pData.pageAccessTokenSaved ? "Saved token — leave blank to keep it" : "Paste a Page access token"}" autocomplete="new-password">
+            <small style="color:var(--text-faint);">Token is stored encrypted. It needs Page publishing permission.</small>
+          </div>
+        </details>
         <div class="form-group">
           <label class="form-label">Facebook Live Stream Key <small style="color:var(--text-faint); font-weight:normal;">(from Page Live Producer)</small></label>
           <input type="password" class="form-input" name="streamKey" placeholder="FB-••••••••" value="${escapeHtml(pData.streamKey || "")}">

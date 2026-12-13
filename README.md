@@ -45,7 +45,7 @@ Stream Command Center is designed to run on Vercel **out of the box with zero ex
    - `APP_SECRET` = any random 32+ character string
 4. Click **Deploy**. The app works immediately without throwing errors.
 
-### Persistent MongoDB Atlas Database (Recommended for Cloud)
+### Persistent MongoDB Atlas Database (Required for Cloud Scheduling)
 
 If you want persistent data across Vercel serverless cold starts:
 
@@ -61,35 +61,22 @@ APP_SECRET=long-random-application-secret
 ```
 
 5. Redeploy. All collections (`users`, `platform_settings`, `obs_agents`, `obs_commands`, `videos`) and their indexes are created automatically on the first request.
+6. Scheduled delivery uses Vercel Schedules and Queues, so scheduled posts need persistent MongoDB storage; Vercel's temporary filesystem is not durable. Vercel Hobby has a 15-minute delivery window and includes 500 schedule creations plus 5,000 runs per month. Other plans have tighter timing windows.
 
 Visit `/api/health` on your deployed domain to verify `ok: true`.
 
 ---
 
-## 📹 OmniPublish: Multi-Platform Video Syndication
+## Social Publishing
 
-Upload or drag & drop a single video file to publish and syndicate it simultaneously across:
-
-- **YouTube** (HD 1080p Video, VOD & Shorts eligible)
-- **Facebook** (Page Watch & Reels)
-- **Twitch** (Highlights & Channel VODs)
-- **TikTok** (Vertical Shorts with auto `#Shorts` tags)
-- **Instagram** (Reels syndication)
-- **X (Twitter)** (Broadcast Video Tweet)
-
-### Features of the Video Publisher:
-1. **Interactive Video Preview**: Plays selected video locally with resolution, duration, and file size detection.
-2. **Automatic Frame Thumbnail Capture**: Generates a thumbnail image directly from the video frame using canvas.
-3. **Target Platform Matrix**: Choose which platforms to syndicate to with interactive toggles.
-4. **Live Progress Tracking**: Real-time progress bars for each platform with direct clickable links (`View on YouTube ↗`, `View on Facebook ↗`, etc.) once published.
-5. **Published History**: Review, open, or delete previously syndicated videos directly from the dashboard.
+The Publishing Studio supports real Facebook Page feed posts with text or a single image, plus X text posts when X publishing is connected. You can publish immediately or schedule Facebook and X text posts, view scheduled and published items in a calendar, and cancel pending scheduled posts. Each destination reports its actual result; unsupported destinations are not shown as successful.
 
 ---
 
 ## Features
 
 - **Zero-Config Vercel Deployment**: No crash if `MONGODB_URI` is not provided; automatically runs in resilient zero-config storage mode, and upgrades to MongoDB Atlas when `MONGODB_URI` is added.
-- **OmniPublish Multi-Platform Video Syndication**: Upload one video to publish simultaneously to YouTube, Facebook, Twitch, TikTok, Instagram & X.
+- **Social Publishing Studio**: Publish Facebook Page posts and photos, publish X text posts, schedule supported posts, and review them in a calendar.
 - **1-Click Launch & Auto-Connect**: Launch into the Command Center in one click and auto-connect YouTube Live, Twitch, and Facebook Live channels instantly.
 - **Zero-Delay Optimistic Controls**: Instant visual feedback for Stream, Record, Mic Mute, Scene Switching, and Multi-Platform Chat.
 - **Encrypted Credentials & Secure Sessions**: AES-256-GCM encryption for API/OAuth secrets, `scrypt` password hashing, and signed `HttpOnly` cookies.
@@ -125,4 +112,4 @@ Sign in, then click **Configure** on any platform card or open **Platform Settin
 
 - **YouTube**: API key or Google OAuth (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`), Channel ID.
 - **Twitch**: Client ID, OAuth or App Access Token (`TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`), Channel name.
-- **Facebook**: Basic Meta login uses `public_profile,email`. To discover Pages automatically, first enable the Page permissions for your Meta app, then set `FACEBOOK_OAUTH_SCOPES=public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts` in `.env` or Vercel and reconnect. If your app cannot request those permissions, enter the Facebook Page ID and a Page access token with publishing access in **Configure Facebook**. The Page Feed publisher supports caption and single-image posts.
+- **Facebook**: Sign in through Meta. To discover and publish to Pages automatically, configure the Page management use case and enable `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts` for your Meta app. Then set `FACEBOOK_OAUTH_SCOPES=public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts` in `.env` or Vercel and reconnect. For users outside the app's roles, Meta App Review may be required. Once granted, Page discovery and token storage happen automatically. Scheduling on Vercel requires MongoDB; no per-user token setup is needed.
