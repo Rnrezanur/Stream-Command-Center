@@ -1300,7 +1300,7 @@ async function handleApi(req, res, url) {
         client_id: fbAppId,
         redirect_uri: `${origin}${callbackPath}`,
         response_type: "code",
-        scope: "public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts",
+        scope: process.env.FACEBOOK_OAUTH_SCOPES || "public_profile,email",
         state
       });
       return redirect(res, `https://www.facebook.com/v24.0/dialog/oauth?${params}`);
@@ -1366,6 +1366,7 @@ async function handleApi(req, res, url) {
 
       const settings = await getSettings(targetUserId, req);
       let token = {};
+      let callbackNotice = null;
 
       if (platform === "youtube") {
         const params = new URLSearchParams({
@@ -1470,14 +1471,19 @@ async function handleApi(req, res, url) {
         } catch (_) {}
 
         let pages = [];
+        let pagesError = null;
         try {
           const pageFields = platform === "instagram"
             ? "id,name,access_token,picture,instagram_business_account{id,username,name,profile_picture_url}"
             : "id,name,access_token,picture";
-          const pagesRes = await apiFetch(`https://graph.facebook.com/v24.0/me/accounts?fields=${encodeURIComponent(pageFields)}&access_token=${encodeURIComponent(token.access_token)}`);
-          pages = pagesRes.data || [];
+          const requestedScopes = (process.env.FACEBOOK_OAUTH_SCOPES || "public_profile,email").split(",").map((scope) => scope.trim());
+          if (platform === "instagram" || requestedScopes.includes("pages_show_list")) {
+            const pagesRes = await apiFetch(`https://graph.facebook.com/v24.0/me/accounts?fields=${encodeURIComponent(pageFields)}&access_token=${encodeURIComponent(token.access_token)}`);
+            pages = pagesRes.data || [];
+          }
         } catch (error) {
-          throw new Error(`Meta could not list your Pages. Reconnect and grant Page access: ${error.message}`);
+          pagesError = error.message;
+          if (platform === "instagram") throw new Error(`Meta could not list your Pages: ${error.message}`);
         }
 
         const firstPage = pages[0];
@@ -1489,6 +1495,11 @@ async function handleApi(req, res, url) {
           settings.facebook.pageAccessToken = firstPage.access_token;
           settings.facebook.accountName = firstPage.name;
           settings.facebook.avatar = firstPage.picture?.data?.url || (me?.picture?.data?.url || null);
+        } else if (platform === "facebook") {
+          settings.facebook.autoConnected = Boolean(settings.facebook.pageId && settings.facebook.pageAccessToken);
+          if (!settings.facebook.autoConnected) {
+            callbackNotice = `Facebook login completed, but Meta did not grant Page access${pagesError ? `: ${pagesError}` : "."} Add a Page ID and Page Access Token in Facebook settings, or enable Page permissions for this Meta app.`;
+          }
         } else {
           throw new Error("No Facebook Pages were returned. Confirm that your account has Page access, then reconnect and grant Page permissions.");
         }
@@ -1540,7 +1551,8 @@ async function handleApi(req, res, url) {
       await saveSettings(targetUserId, settings, res);
       chatAggregator.syncUserPlatforms(targetUserId, settings);
       const cookieVal = settingsCookie(settings);
-      return redirect(res, `/?oauth=${platform}&connected=1`, { "set-cookie": cookieVal });
+      const notice = callbackNotice ? `&notice=${encodeURIComponent(callbackNotice)}` : "";
+      return redirect(res, `/?oauth=${platform}&connected=1${notice}`, { "set-cookie": cookieVal });
     } catch (error) {
       return redirect(res, `/?oauth=${platform}&error=${encodeURIComponent(error.message)}`);
     }

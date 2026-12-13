@@ -125,4 +125,4 @@ Sign in, then click **Configure** on any platform card or open **Platform Settin
 
 - **YouTube**: API key or Google OAuth (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`), Channel ID.
 - **Twitch**: Client ID, OAuth or App Access Token (`TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`), Channel name.
-- **Facebook**: Connect Meta OAuth and grant `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts`. Reconnect after updating those permissions so the app can retrieve a Page access token. Feed posts support captions and single-image posts; the Facebook account must have content publishing access to the Page.
+- **Facebook**: Basic Meta login uses `public_profile,email`. To discover Pages automatically, first enable the Page permissions for your Meta app, then set `FACEBOOK_OAUTH_SCOPES=public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts` in `.env` or Vercel and reconnect. If your app cannot request those permissions, enter the Facebook Page ID and a Page access token with publishing access in **Configure Facebook**. The Page Feed publisher supports caption and single-image posts.

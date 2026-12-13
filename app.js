@@ -1588,7 +1588,7 @@ async function openPlatformConfigModal(platform) {
             <span style="font-size:12px; font-weight:700; color:var(--text-muted); text-transform:uppercase;">Meta OAuth 2.0 (Page Connected)</span>
             ${isConnected ? `<span class="oauth-user-badge">● Connected Page: ${escapeHtml(pageDisplayName)}</span>` : `<span style="font-size:11px; color:var(--text-faint);">Not Connected</span>`}
           </div>
-          <p style="font-size:12px; color:var(--text-muted); margin:0;">Connected to your authorized Meta profile. Posts, live videos, and audience comments syndicate to your Facebook Page.</p>
+          <p style="font-size:12px; color:var(--text-muted); margin:0;">Sign in with Meta, then provide a Page ID and Page access token if this app cannot request Page permissions.</p>
           <a href="/auth/facebook" class="btn-oauth facebook">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M24 12.073c0-6.627-5.373-12-12-12s-12 5.373-12 12c0 5.99 4.388 10.954 10.125 11.854v-8.385H7.078v-3.47h3.047V9.43c0-3.007 1.792-4.669 4.533-4.669 1.312 0 2.686.235 2.686.235v2.953H15.83c-1.491 0-1.956.925-1.956 1.874v2.25h3.328l-.532 3.47h-2.796v8.385C19.612 23.027 24 18.062 24 12.073z"/></svg>
             <span>${isConnected ? "Re-authorize Meta Account" : "Connect Meta Account (OAuth 2.0)"}</span>
@@ -1601,6 +1601,11 @@ async function openPlatformConfigModal(platform) {
         <div class="form-group">
           <label class="form-label">Facebook Page ID</label>
           <input type="text" class="form-input" name="pageId" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.pageId || "")}">
+        </div>
+        <div class="form-group">
+          <label class="form-label">Facebook Page Access Token</label>
+          <input type="password" class="form-input" name="pageAccessToken" placeholder="${pData.pageAccessTokenSaved ? "Saved token — leave blank to keep it" : "Paste a Page access token"}" autocomplete="new-password">
+          <small style="color:var(--text-faint);">Token is stored encrypted. It needs Page publishing permission.</small>
         </div>
         <div class="form-group">
           <label class="form-label">Facebook Live Stream Key <small style="color:var(--text-faint); font-weight:normal;">(from Page Live Producer)</small></label>
@@ -1760,7 +1765,7 @@ $("#platformConfigForm")?.addEventListener("submit", async (e) => {
   });
 
   // If user entered a handle, channel, page, or key, automatically set autoConnected = true
-  if (patch.handle || patch.channel || patch.page || patch.clientId || patch.clientKey) {
+  if (patch.handle || patch.channel || patch.page || patch.pageId || patch.pageAccessToken || patch.clientId || patch.clientKey) {
     patch.autoConnected = true;
     if (patch.handle && !patch.accountName) patch.accountName = patch.handle;
     if (patch.channel && !patch.accountName) patch.accountName = patch.channel;
@@ -1787,7 +1792,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get("connected") === "1") {
     const plat = urlParams.get("oauth") || "platform";
-    showToast(`✓ Successfully connected ${capitalize(plat)} via OAuth 2.0!`);
+    showToast(urlParams.get("notice") || `✓ Successfully connected ${capitalize(plat)} via OAuth 2.0!`);
     window.history.replaceState({}, document.title, window.location.pathname);
   } else if (urlParams.get("error")) {
     showToast(`OAuth Notice: ${urlParams.get("error")}`);
