@@ -69,7 +69,6 @@ class ChatAggregatorEngine {
     // Broadcast in real-time via Socket.io
     if (this.io) {
       this.io.to(`user:${userId}`).emit("chat_message", comment);
-      this.io.emit("live_chat_event", { userId, comment }); // general room fallback
     }
   }
 
@@ -233,6 +232,17 @@ class ChatAggregatorEngine {
 
     const channel = (twitchSettings.channel || twitchSettings.accountName || "streamer").toLowerCase().replace(/^#/, "");
     const ws = new WebSocket("wss://irc-ws.chat.twitch.tv:443");
+    let stopped = false;
+    let reconnectTimer = null;
+    const worker = {
+      socket: ws,
+      stop: () => {
+        stopped = true;
+        clearTimeout(reconnectTimer);
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) ws.close();
+      }
+    };
+    session.workers.set("twitch", worker);
 
     ws.on("open", () => {
       ws.send("CAP REQ :twitch.tv/tags twitch.tv/commands twitch.tv/membership\r\n");
@@ -294,18 +304,13 @@ class ChatAggregatorEngine {
 
     ws.on("error", () => {});
     ws.on("close", () => {
-      // Reconnect if session is still active
-      if (session.workers.has("twitch")) {
-        session.workers.delete("twitch");
-        setTimeout(() => this.startTwitchWorker(userId, twitchSettings), 5000);
-      }
-    });
-
-    session.workers.set("twitch", {
-      socket: ws,
-      stop: () => {
-        session.workers.delete("twitch");
-        ws.close();
+      if (!stopped && session.workers.get("twitch") === worker) {
+        reconnectTimer = setTimeout(() => {
+          if (!stopped && session.workers.get("twitch") === worker) {
+            session.workers.delete("twitch");
+            this.startTwitchWorker(userId, twitchSettings);
+          }
+        }, 5000);
       }
     });
   }
@@ -382,6 +387,20 @@ class ChatAggregatorEngine {
     const session = this.getUserChat(userId);
     if (session.workers.has("kick")) return;
 
+    let stopped = false;
+    let reconnectTimer = null;
+    let pingInterval = null;
+    const worker = {
+      socket: null,
+      stop: () => {
+        stopped = true;
+        clearTimeout(reconnectTimer);
+        clearInterval(pingInterval);
+        if (worker.socket && (worker.socket.readyState === WebSocket.OPEN || worker.socket.readyState === WebSocket.CONNECTING)) worker.socket.close();
+      }
+    };
+    session.workers.set("kick", worker);
+
     const channelSlug = String(kickSettings.channel || kickSettings.handle || "streamer").toLowerCase().replace(/^@/, "");
     let chatroomId = kickSettings.chatroomId || null;
 
@@ -401,6 +420,8 @@ class ChatAggregatorEngine {
       } catch (_) {}
     }
 
+    if (stopped || session.workers.get("kick") !== worker) return;
+
     // Default or fallback chatroom ID if API fails or protected
     if (!chatroomId) {
       chatroomId = channelSlug;
@@ -410,14 +431,13 @@ class ChatAggregatorEngine {
     const pusherAppKey = process.env.KICK_PUSHER_KEY || "34bf7a0ff419a2a775b9";
     const pusherWsUrl = `wss://ws-us2.pusher.com/app/${pusherAppKey}?protocol=7&client=js&version=8.4.0&flash=false`;
 
-    let ws = null;
-    let pingInterval = null;
-
     try {
-      ws = new WebSocket(pusherWsUrl);
+      worker.socket = new WebSocket(pusherWsUrl);
     } catch (_) {
+      if (session.workers.get("kick") === worker) session.workers.delete("kick");
       return;
     }
+    const ws = worker.socket;
 
     ws.on("open", () => {
       // Send Pusher subscribe to chatroom channel
@@ -466,18 +486,13 @@ class ChatAggregatorEngine {
     ws.on("error", () => {});
     ws.on("close", () => {
       clearInterval(pingInterval);
-      if (session.workers.has("kick")) {
-        session.workers.delete("kick");
-        setTimeout(() => this.startKickWorker(userId, kickSettings), 6000);
-      }
-    });
-
-    session.workers.set("kick", {
-      socket: ws,
-      stop: () => {
-        session.workers.delete("kick");
-        clearInterval(pingInterval);
-        ws.close();
+      if (!stopped && session.workers.get("kick") === worker) {
+        reconnectTimer = setTimeout(() => {
+          if (!stopped && session.workers.get("kick") === worker) {
+            session.workers.delete("kick");
+            this.startKickWorker(userId, kickSettings);
+          }
+        }, 6000);
       }
     });
   }

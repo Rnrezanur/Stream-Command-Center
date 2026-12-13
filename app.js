@@ -794,7 +794,7 @@ function setPostType(type) {
       ? "MP4, MOV, or WebM • Up to 4K 60fps"
       : isStory
       ? "Vertical 9:16 or standard image/video • Up to 25MB"
-      : "PNG, JPG, WEBP, or GIF • Up to 25MB";
+      : "PNG, JPG, WEBP, or GIF • Up to 10MB";
   }
 
   if ($("#labelDesc")) {
@@ -877,6 +877,15 @@ videoFileInput?.addEventListener("change", (e) => {
 });
 
 function handleStudioFile(file) {
+  if (file.type.startsWith("image/") && file.size > 10_000_000) {
+    showToast("Images must be 10 MB or smaller for Facebook Page posts.");
+    return;
+  }
+  if (studioState.postType === "post" && !file.type.startsWith("image/")) {
+    showToast("Facebook Feed posts support image files only. Choose Post & Picture or remove the file.");
+    return;
+  }
+
   studioState.selectedFile = file;
   $("#selectedFileName").textContent = file.name;
   $("#selectedFileSize").textContent = formatBytes(file.size);
@@ -1124,6 +1133,10 @@ async function loadVideosHistory() {
     container.innerHTML = videos.map((v) => {
       const timeStr = new Date(v.createdAt).toLocaleDateString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
       const plats = Object.entries(v.platforms || {}).map(([pKey, pObj]) => {
+        const legacyFacebookPlaceholder = pKey === "facebook" && String(pObj.videoId || "").startsWith("fb_");
+        if (pObj.status === "failed" || legacyFacebookPlaceholder) {
+          return `<span class="comment-platform-pill ${pKey}" title="This post was not confirmed on ${escapeHtml(pKey)}" style="opacity:0.65; cursor:default;">${escapeHtml(pKey)} · not posted</span>`;
+        }
         const url = pObj.url || "#";
         return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="comment-platform-pill ${pKey}" title="View on ${pKey}">${pKey} ↗</a>`;
       }).join(" ");
@@ -1568,7 +1581,7 @@ async function openPlatformConfigModal(platform) {
       `;
     } else if (platform === "facebook") {
       const isConnected = Boolean(pData.autoConnected && (pData.accessToken || pData.accessTokenSaved || pData.pageAccessToken || pData.page || pData.pageName));
-      const pageDisplayName = pData.page || pData.pageName || "Funky Fighter";
+      const pageDisplayName = pData.page || pData.pageName || "Facebook Page";
       bodyEl.innerHTML = `
         <div class="oauth-card">
           <div class="oauth-header">
@@ -1583,11 +1596,11 @@ async function openPlatformConfigModal(platform) {
         </div>
         <div class="form-group">
           <label class="form-label">Facebook Page Name</label>
-          <input type="text" class="form-input" name="page" placeholder="e.g. Funky Fighter" value="${escapeHtml(pData.page || pData.pageName || "Funky Fighter")}">
+          <input type="text" class="form-input" name="page" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.page || pData.pageName || "")}">
         </div>
         <div class="form-group">
           <label class="form-label">Facebook Page ID</label>
-          <input type="text" class="form-input" name="pageId" placeholder="e.g. 115662209981929" value="${escapeHtml(pData.pageId || "115662209981929")}">
+          <input type="text" class="form-input" name="pageId" placeholder="Filled after connecting Meta" value="${escapeHtml(pData.pageId || "")}">
         </div>
         <div class="form-group">
           <label class="form-label">Facebook Live Stream Key <small style="color:var(--text-faint); font-weight:normal;">(from Page Live Producer)</small></label>

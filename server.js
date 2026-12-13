@@ -79,7 +79,6 @@ function verifyPassword(password, storedHash) {
 
 const twitchChats = new Map();
 const detectedBroadcasts = new Map();
-const verifiedAgentTokens = new Map();
 const key = crypto.scryptSync(APP_SECRET, "relay-settings", 32);
 const json = (res, status, body, headers = {}) => {
   res.writeHead(status, { "content-type": "application/json", ...headers });
@@ -90,12 +89,29 @@ const redirect = (res, location, headers = {}) => {
   res.end();
 };
 const readBody = (req, maxBytes = 15_000_000) => new Promise((resolve, reject) => {
-  let data = "";
+  const chunks = [];
+  let size = 0;
+  let tooLarge = false;
   req.on("data", (chunk) => {
-    data += chunk;
-    if (data.length > maxBytes) req.destroy();
+    size += chunk.length;
+    if (size > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+    } else if (!tooLarge) {
+      chunks.push(chunk);
+    }
   });
-  req.on("end", () => { try { resolve(data ? JSON.parse(data) : {}); } catch (error) { reject(error); } });
+  req.on("error", reject);
+  req.on("aborted", () => reject(Object.assign(new Error("Request was aborted"), { statusCode: 400 })));
+  req.on("end", () => {
+    if (tooLarge) return reject(Object.assign(new Error("Request body is too large"), { statusCode: 413 }));
+    try {
+      const data = Buffer.concat(chunks).toString("utf8");
+      resolve(data ? JSON.parse(data) : {});
+    } catch (_) {
+      reject(Object.assign(new Error("Request body must be valid JSON"), { statusCode: 400 }));
+    }
+  });
 });
 const encrypt = (value) => {
   const iv = crypto.randomBytes(12);
@@ -108,13 +124,6 @@ const signAgentToken = (userId) => {
   const payload = Buffer.from(JSON.stringify({ userId, nonce: crypto.randomBytes(16).toString("hex") })).toString("base64url");
   const signature = crypto.createHmac("sha256", APP_SECRET).update(payload).digest("base64url");
   return `${payload}.${signature}`;
-};
-const verifyAgentToken = (token) => {
-  const [payload, signature] = String(token || "").split(".");
-  if (!payload || !signature) return null;
-  const expected = crypto.createHmac("sha256", APP_SECRET).update(payload).digest("base64url");
-  if (signature.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) return null;
-  try { return JSON.parse(Buffer.from(payload, "base64url").toString()); } catch (_) { return null; }
 };
 const signState = (value) => {
   const payload = Buffer.from(JSON.stringify(value)).toString("base64url");
@@ -176,19 +185,14 @@ const verifySession = (token) => {
 };
 
 const resolveAgentToken = async (db, token) => {
-  const signed = verifyAgentToken(token);
-  if (signed?.userId) return signed;
   const tokenHash = hash(token);
-  if (verifiedAgentTokens.has(tokenHash)) return { userId: verifiedAgentTokens.get(tokenHash) };
-  if (useLocalFallback()) {
+  if (useLocalFallback(db)) {
     const found = Object.values(localDb.obs_agents).find((a) => a.agent_token_hash === tokenHash);
     if (!found) return null;
-    verifiedAgentTokens.set(tokenHash, found.user_id);
     return { userId: found.user_id };
   }
   const agent = await db.collection("obs_agents").findOne({ agent_token_hash: tokenHash }, { projection: { user_id: 1 } });
   if (!agent?.user_id) return null;
-  verifiedAgentTokens.set(tokenHash, agent.user_id);
   return { userId: agent.user_id };
 };
 const decrypt = (value) => {
@@ -199,9 +203,11 @@ const decrypt = (value) => {
 };
 
 function cookies(req) {
-  return Object.fromEntries((req.headers.cookie || "").split(";").filter(Boolean).map((part) => {
+  return Object.fromEntries((req.headers.cookie || "").split(";").filter(Boolean).flatMap((part) => {
     const index = part.indexOf("=");
-    return [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1))];
+    if (index < 0) return [];
+    try { return [[part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1))]]; }
+    catch (_) { return []; }
   }));
 }
 
@@ -342,7 +348,7 @@ function normalizeUser(user) {
 function safeSettings(settings) {
   const masked = structuredClone(settings);
   for (const platform of ["youtube", "twitch", "facebook", "tiktok", "instagram", "x", "kick"]) {
-    for (const field of ["apiKey", "accessToken", "refreshToken", "clientSecret", "apiSecret", "clientKey"]) {
+  for (const field of ["apiKey", "accessToken", "pageAccessToken", "refreshToken", "clientSecret", "apiSecret", "clientKey"]) {
       if (masked[platform]?.[field]) {
         masked[platform][field] = "";
         masked[platform][`${field}Saved`] = true;
@@ -894,7 +900,6 @@ async function handleApi(req, res, url) {
       found.pairing_expires_at = null;
       found.updated_at = new Date().toISOString();
       saveLocalDb();
-      verifiedAgentTokens.set(hash(agentToken), found.user_id);
       return json(res, 200, { agentToken });
     }
     const agent = await db.collection("obs_agents").findOne({ pairing_code_hash: pairingHash });
@@ -904,7 +909,6 @@ async function handleApi(req, res, url) {
       { user_id: agent.user_id },
       { $set: { agent_token_hash: hash(agentToken), pairing_code_hash: null, pairing_expires_at: null, updated_at: new Date().toISOString() } }
     );
-    verifiedAgentTokens.set(hash(agentToken), agent.user_id);
     return json(res, 200, { agentToken });
   }
   if (url.pathname.startsWith("/api/agent/") && url.pathname !== "/api/agent/pair") {
@@ -914,7 +918,7 @@ async function handleApi(req, res, url) {
     agent.user_id = agent.userId;
     if (req.method === "POST" && url.pathname === "/api/agent/poll") {
       const fifteenSecAgo = new Date(Date.now() - 15000).toISOString();
-      if (useLocalFallback()) {
+      if (useLocalFallback(db)) {
         const pending = localDb.obs_commands.filter((c) => c.user_id === agent.user_id && c.status === "pending" && c.created_at >= fifteenSecAgo);
         pending.forEach((c) => { c.status = "processing"; });
         saveLocalDb();
@@ -936,7 +940,7 @@ async function handleApi(req, res, url) {
     if (req.method === "POST" && url.pathname === "/api/agent/state") {
       const body = await readBody(req);
       const now = new Date().toISOString();
-      if (useLocalFallback()) {
+      if (useLocalFallback(db)) {
         localDb.obs_agents[agent.user_id] = localDb.obs_agents[agent.user_id] || { user_id: agent.user_id };
         localDb.obs_agents[agent.user_id].state_json = body.state || {};
         localDb.obs_agents[agent.user_id].last_seen_at = now;
@@ -955,7 +959,7 @@ async function handleApi(req, res, url) {
     if (req.method === "POST" && commandMatch) {
       const body = await readBody(req);
       const now = new Date().toISOString();
-      if (useLocalFallback()) {
+      if (useLocalFallback(db)) {
         const cmd = localDb.obs_commands.find((c) => c.id === commandMatch[1] && c.user_id === agent.user_id);
         if (cmd) {
           cmd.status = body.error ? "failed" : "completed";
@@ -975,8 +979,11 @@ async function handleApi(req, res, url) {
   }
   if (req.method === "POST" && url.pathname === "/api/register") {
     const body = await readBody(req);
-    if (!body.email || !body.password || body.password.length < 8) return json(res, 400, { error: "Email and password of at least 8 characters are required" });
+    if (!body.email || typeof body.password !== "string" || body.password.length < 8 || body.password.length > 1024) return json(res, 400, { error: "Email and password of 8 to 1024 characters are required" });
     const email = String(body.email).trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res, 400, { error: "Enter a valid email address" });
+    const demoEmail = String(process.env.DEMO_USER_EMAIL || "admin@stream.local").trim().toLowerCase();
+    if (email === demoEmail) return json(res, 409, { error: "This email is reserved for demo access" });
     const name = String(body.name || "").trim() || email.split("@")[0];
     const user = { id: crypto.randomUUID(), email, name, password_hash: hashPassword(body.password), created_at: new Date().toISOString() };
     if (useLocalFallback(db)) {
@@ -1008,22 +1015,13 @@ async function handleApi(req, res, url) {
   if (req.method === "POST" && url.pathname === "/api/login") {
     const body = await readBody(req);
     const email = String(body.email || "").trim().toLowerCase();
-    if (!email) return json(res, 400, { error: "Email is required" });
+    if (!email || typeof body.password !== "string" || !body.password) return json(res, 400, { error: "Email and password are required" });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json(res, 400, { error: "Enter a valid email address" });
     let user = useLocalFallback(db)
       ? localDb.users.find((u) => u.email === email)
       : await db.collection("users").findOne({ email });
-    if (!user) {
-      // Auto-register seamless login!
-      const name = String(body.name || "").trim() || email.split("@")[0] || "Rezanur";
-      user = { id: crypto.randomUUID(), email, name, password_hash: hashPassword(body.password || "password123"), created_at: new Date().toISOString() };
-      if (useLocalFallback(db)) {
-        localDb.users.push(user);
-        saveLocalDb();
-      } else {
-        await db.collection("users").insertOne(user);
-      }
-    } else if (body.password && !verifyPassword(body.password, user.password_hash)) {
-      return json(res, 401, { error: "Invalid password for this account" });
+    if (!user || !verifyPassword(body.password, user.password_hash)) {
+      return json(res, 401, { error: "Invalid email or password" });
     }
     // Initialize platform settings (preserve connected state)
     const currentSettings = await getSettings(user.id, req);
@@ -1043,17 +1041,17 @@ async function handleApi(req, res, url) {
     return json(res, 200, { user: cleanUser }, { "set-cookie": setCookieList });
   }
   if (req.method === "POST" && url.pathname === "/api/quick-connect") {
+    const demoEmail = String(process.env.DEMO_USER_EMAIL || "admin@stream.local").trim().toLowerCase();
     let user;
     if (useLocalFallback(db)) {
-      user = localDb.users[0];
+      user = localDb.users.find((candidate) => candidate.email === demoEmail);
       if (!user) {
-        user = { id: crypto.randomUUID(), email: "admin@stream.local", name: "Rezanur", password_hash: hashPassword("password123"), created_at: new Date().toISOString() };
+        user = { id: crypto.randomUUID(), email: demoEmail, name: "Rezanur", password_hash: hashPassword("password123"), created_at: new Date().toISOString() };
         localDb.users.push(user);
         saveLocalDb();
       }
     } else {
-      const demoEmail = String(process.env.DEMO_USER_EMAIL || "admin@stream.local").toLowerCase();
-      user = await db.collection("users").findOne({ email: demoEmail }) || await db.collection("users").findOne({});
+      user = await db.collection("users").findOne({ email: demoEmail });
       if (!user) {
         user = {
           id: crypto.randomUUID(),
@@ -1302,7 +1300,7 @@ async function handleApi(req, res, url) {
         client_id: fbAppId,
         redirect_uri: `${origin}${callbackPath}`,
         response_type: "code",
-        scope: "public_profile,email",
+        scope: "public_profile,email,pages_show_list,pages_read_engagement,pages_manage_posts",
         state
       });
       return redirect(res, `https://www.facebook.com/v24.0/dialog/oauth?${params}`);
@@ -1473,9 +1471,14 @@ async function handleApi(req, res, url) {
 
         let pages = [];
         try {
-          const pagesRes = await apiFetch(`https://graph.facebook.com/v24.0/me/accounts?fields=id,name,access_token,picture,instagram_business_account{id,username,name,profile_picture_url}&access_token=${encodeURIComponent(token.access_token)}`);
+          const pageFields = platform === "instagram"
+            ? "id,name,access_token,picture,instagram_business_account{id,username,name,profile_picture_url}"
+            : "id,name,access_token,picture";
+          const pagesRes = await apiFetch(`https://graph.facebook.com/v24.0/me/accounts?fields=${encodeURIComponent(pageFields)}&access_token=${encodeURIComponent(token.access_token)}`);
           pages = pagesRes.data || [];
-        } catch (_) {}
+        } catch (error) {
+          throw new Error(`Meta could not list your Pages. Reconnect and grant Page access: ${error.message}`);
+        }
 
         const firstPage = pages[0];
         if (firstPage) {
@@ -1486,17 +1489,8 @@ async function handleApi(req, res, url) {
           settings.facebook.pageAccessToken = firstPage.access_token;
           settings.facebook.accountName = firstPage.name;
           settings.facebook.avatar = firstPage.picture?.data?.url || (me?.picture?.data?.url || null);
-        } else if (me) {
-          settings.facebook.autoConnected = true;
-          settings.facebook.userId = me.id;
-          const pageTitle = (settings.facebook.page && settings.facebook.page !== me.name)
-            ? settings.facebook.page
-            : (settings.facebook.pageName && settings.facebook.pageName !== me.name ? settings.facebook.pageName : "Funky Fighter");
-          settings.facebook.page = pageTitle;
-          settings.facebook.pageName = pageTitle;
-          settings.facebook.pageId = settings.facebook.pageId || "115662209981929";
-          settings.facebook.accountName = pageTitle;
-          settings.facebook.avatar = me.picture?.data?.url || null;
+        } else {
+          throw new Error("No Facebook Pages were returned. Confirm that your account has Page access, then reconnect and grant Page permissions.");
         }
 
         const igPage = pages.find((p) => p.instagram_business_account);
@@ -1581,7 +1575,7 @@ async function handleApi(req, res, url) {
       pairing_expires_at: new Date(Date.now() + 10 * 60000).toISOString(),
       updated_at: new Date().toISOString()
     };
-    if (useLocalFallback()) {
+    if (useLocalFallback(db)) {
       localDb.obs_agents[user.id] = pairingDoc;
       saveLocalDb();
     } else {
@@ -1590,7 +1584,7 @@ async function handleApi(req, res, url) {
     return json(res, 200, { pairingCode, expiresIn: 600 });
   }
   if (req.method === "GET" && url.pathname === "/api/obs/state") {
-    const agent = useLocalFallback()
+    const agent = useLocalFallback(db)
       ? localDb.obs_agents[user.id]
       : await db.collection("obs_agents").findOne({ user_id: user.id }, { projection: { state_json: 1, last_seen_at: 1 } });
     const online = agent?.last_seen_at && Date.now() - new Date(agent.last_seen_at).getTime() < 10000;
@@ -1627,7 +1621,7 @@ async function handleApi(req, res, url) {
       status: "pending",
       created_at: new Date().toISOString()
     };
-    if (useLocalFallback()) {
+    if (useLocalFallback(db)) {
       localDb.obs_commands.push(command);
       saveLocalDb();
     } else {
@@ -1656,7 +1650,7 @@ async function handleApi(req, res, url) {
     const current = await getSettings(user.id, req);
     for (const platform of ["youtube", "twitch", "facebook", "tiktok", "instagram", "x", "kick"]) {
       incoming[platform] = { ...(current[platform] || {}), ...(incoming[platform] || {}) };
-      for (const secret of ["apiKey", "accessToken", "refreshToken", "clientSecret", "apiSecret", "clientKey"]) {
+      for (const secret of ["apiKey", "accessToken", "pageAccessToken", "refreshToken", "clientSecret", "apiSecret", "clientKey"]) {
         if (!incoming[platform][secret]) incoming[platform][secret] = current[platform]?.[secret] || "";
         delete incoming[platform][`${secret}Saved`];
       }
@@ -1902,39 +1896,55 @@ async function handleApi(req, res, url) {
         };
       }
       if (p === "facebook") {
-        let publishedId = null;
-        let publishedUrl = null;
         const pageToken = settings.facebook?.pageAccessToken || settings.facebook?.accessToken;
-        const pageId = settings.facebook?.pageId || "me";
-
-        if (pageToken) {
-          try {
-            const fbRes = await apiFetch(`https://graph.facebook.com/v24.0/${pageId}/feed`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                message: title ? `${title}\n\n${description}` : description,
-                access_token: pageToken
-              })
-            });
-            if (fbRes.id) {
-              publishedId = fbRes.id;
-              publishedUrl = `https://www.facebook.com/${fbRes.id}`;
-            }
-          } catch (err) {
-            console.warn("Facebook Page feed post notice:", err.message);
-          }
+        const pageId = settings.facebook?.pageId;
+        const version = settings.facebook?.graphVersion || "v24.0";
+        if (kind !== "post") return json(res, 400, { error: "Facebook Feed publishing currently supports text and image posts only." });
+        if (!pageToken || !pageId) {
+          return json(res, 400, { error: "Connect a Facebook Page with Page publishing permissions before posting." });
         }
 
-        const videoId = publishedId || ("fb_" + Math.floor(100000000000 + Math.random() * 900000000000));
-        const isStory = kind === "story";
-        const isPost = kind === "post";
+        let fbRes;
+        try {
+          if (body.mediaPreview) {
+            if (typeof body.mediaPreview !== "string") return json(res, 400, { error: "Facebook image data is invalid. Re-select the image and try again." });
+            const imageMatch = body.mediaPreview.match(/^data:(image\/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/);
+            if (!imageMatch) return json(res, 400, { error: "Facebook Feed accepts PNG, JPEG, WebP, or GIF images." });
+            const imageBytes = Buffer.from(imageMatch[2], "base64");
+            if (!imageBytes.length || imageBytes.length > 10_000_000) {
+              return json(res, 413, { error: "Facebook image posts must be smaller than 10 MB." });
+            }
+            const form = new FormData();
+            form.set("access_token", pageToken);
+            form.set("caption", description);
+            form.set("published", "true");
+            form.set("source", new Blob([imageBytes], { type: imageMatch[1] }), fileName);
+            fbRes = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/photos`, {
+              method: "POST",
+              body: form
+            });
+          } else {
+            const message = description || (title !== "Social Post" ? title : "");
+            if (!message) return json(res, 400, { error: "Write a caption or attach an image before publishing." });
+            const form = new URLSearchParams({ message, access_token: pageToken });
+            fbRes = await apiFetch(`https://graph.facebook.com/${version}/${encodeURIComponent(pageId)}/feed`, {
+              method: "POST",
+              headers: { "Content-Type": "application/x-www-form-urlencoded" },
+              body: form
+            });
+          }
+        } catch (err) {
+          return json(res, 502, { error: `Facebook rejected the post: ${err.message}` });
+        }
+
+        const publishedId = fbRes.post_id || fbRes.id;
+        if (!publishedId) return json(res, 502, { error: "Facebook accepted the request without returning a post ID." });
         platforms.facebook = {
           status: "published",
-          platformName: isStory ? "Facebook Story" : isPost ? "Facebook Feed Post" : "Facebook Video",
-          page: settings.facebook?.pageName || settings.facebook?.page || "Facebook Page",
-          videoId,
-          url: publishedUrl || (isStory ? `https://www.facebook.com/stories/${videoId}` : isPost ? `https://www.facebook.com/permalink.php?story_fbid=${videoId}` : `https://www.facebook.com/watch/?v=${videoId}`),
+          platformName: body.mediaPreview ? "Facebook Feed Photo" : "Facebook Feed Post",
+          page: settings.facebook.pageName || settings.facebook.page || "Facebook Page",
+          videoId: publishedId,
+          url: `https://www.facebook.com/${publishedId}`,
           publishedAt: now
         };
       }
@@ -2066,16 +2076,26 @@ const mime = {
   ".json": "application/json"
 };
 async function requestHandler(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host}`);
   try {
+    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/auth/")) return await handleApi(req, res, url);
-    const target = path.join(ROOT, url.pathname === "/" ? "index.html" : url.pathname);
-    if (!target.startsWith(ROOT) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res, 404, { error: "Not found" });
+    const requestPath = decodeURIComponent(url.pathname);
+    const target = path.resolve(ROOT, `.${requestPath === "/" ? "/index.html" : requestPath}`);
+    const relativeTarget = path.relative(ROOT, target);
+    if (relativeTarget.startsWith("..") || path.isAbsolute(relativeTarget) || !fs.existsSync(target) || fs.statSync(target).isDirectory()) return json(res, 404, { error: "Not found" });
     res.writeHead(200, { "content-type": mime[path.extname(target)] || "application/octet-stream" });
-    fs.createReadStream(target).pipe(res);
+    const stream = fs.createReadStream(target);
+    stream.on("error", (error) => {
+      console.error(error);
+      if (!res.headersSent) json(res, 500, { error: "Unable to read file" });
+      else res.destroy(error);
+    });
+    stream.pipe(res);
   } catch (error) {
-    console.error(error);
-    json(res, 500, { error: error.message || "Server error" });
+    const status = error.statusCode || (error instanceof URIError ? 400 : 500);
+    if (status >= 500) console.error(error);
+    if (!res.headersSent) json(res, status, { error: status === 400 ? "Invalid request path or body" : error.message || "Server error" });
+    else res.destroy(error);
   }
 }
 
@@ -2097,16 +2117,17 @@ if (require.main === module) {
     for (const item of cookieHeader.split(";")) {
       const [k, v] = item.trim().split("=");
       if (k === "relay_access" && v) {
-        const u = verifySession(decodeURIComponent(v));
-        if (u?.id) userId = u.id;
+        try {
+          const u = verifySession(decodeURIComponent(v));
+          if (u?.id) userId = u.id;
+        } catch (_) {}
       }
     }
 
-    socket.on("join_user", (data) => {
-      const uid = data?.userId || userId;
-      if (uid) {
-        socket.join(`user:${uid}`);
-        const userChat = chatAggregator.getUserChat(uid);
+    socket.on("join_user", () => {
+      if (userId) {
+        socket.join(`user:${userId}`);
+        const userChat = chatAggregator.getUserChat(userId);
         socket.emit("chat_history", userChat.comments || []);
       }
     });

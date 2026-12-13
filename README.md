@@ -23,6 +23,14 @@ Open `http://127.0.0.1:4173`. When opening the dashboard from another device on 
 
 `APP_SECRET` signs session cookies and encrypts saved platform credentials with AES-256-GCM.
 
+### YouTube OAuth: “Google hasn’t verified this app”
+
+This warning is controlled by the Google Cloud project used for `YOUTUBE_CLIENT_ID`; it cannot be removed by changing the app’s callback code. The app requests the `youtube.force-ssl` scope for YouTube Live Chat features.
+
+- **For development:** In Google Cloud Console, open **Google Auth Platform > Audience** and add the Google account you are signing in with under **Test users**. Keep the app in **Testing**. The warning remains, but listed testers can continue.
+- **For public sign-in:** Configure the app’s branding and verified domain, publish the consent screen to **In production**, and submit the requested YouTube scope for OAuth verification. Google removes the warning after it approves the app.
+- Create a **Web application** OAuth client and add the exact callback URL for your deployment under **Authorized redirect URIs**: `https://YOUR_DOMAIN/auth/youtube/callback`. For local use, add `http://localhost:4173/auth/youtube/callback` too. Set that client’s ID and secret as `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in `.env` or your hosting environment.
+
 ---
 
 ## Deploy With GitHub And Vercel
@@ -106,7 +114,7 @@ When accessing the dashboard over HTTPS, browser security blocks direct unencryp
 2. Generate a pairing code.
 3. Paste and run the single command in PowerShell on your streaming PC:
    ```powershell
-   irm https://your-domain.vercel.app/obs-agent.js -OutFile obs-agent.js; $env:RELAY_URL="https://your-domain.vercel.app"; $env:PAIRING_CODE="YOUR_CODE"; node obs-agent.js
+   irm https://your-domain.vercel.app/obs-agent.js -OutFile obs-agent.js; $env:RELAYCAST_URL="https://your-domain.vercel.app"; $env:RELAYCAST_PAIRING_CODE="YOUR_CODE"; node obs-agent.js
    ```
 
 ---
@@ -117,4 +125,4 @@ Sign in, then click **Configure** on any platform card or open **Platform Settin
 
 - **YouTube**: API key or Google OAuth (`YOUTUBE_CLIENT_ID`, `YOUTUBE_CLIENT_SECRET`), Channel ID.
 - **Twitch**: Client ID, OAuth or App Access Token (`TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`), Channel name.
-- **Facebook**: Page Access Token, Page ID, Graph API version (`v24.0`).
+- **Facebook**: Connect Meta OAuth and grant `pages_show_list`, `pages_read_engagement`, and `pages_manage_posts`. Reconnect after updating those permissions so the app can retrieve a Page access token. Feed posts support captions and single-image posts; the Facebook account must have content publishing access to the Page.
