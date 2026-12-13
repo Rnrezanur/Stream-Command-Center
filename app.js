@@ -777,12 +777,12 @@ function setPublishMode(mode) {
   const scheduledTargets = (studioState.savedPlatformSelection || ["facebook"]).filter((name) => ["facebook", "x"].includes(name));
   if (studioState.publishMode === "schedule" && !scheduledTargets.length) scheduledTargets.push("facebook");
   $$('input[name="pubPlat"]').forEach((input) => {
-    if (studioState.publishMode === "schedule") {
-      input.checked = scheduledTargets.includes(input.value);
-      input.disabled = !["facebook", "x"].includes(input.value);
-    } else {
-      input.disabled = false;
-    }
+    const allowed = studioState.publishMode === "schedule"
+      ? ["facebook", "x"].includes(input.value)
+      : studioState.postType === "post" && ["facebook", "x", "youtube"].includes(input.value);
+    if (studioState.publishMode === "schedule") input.checked = scheduledTargets.includes(input.value);
+    input.disabled = !allowed;
+    if (!allowed) input.checked = false;
   });
   $$("[data-publish-mode]").forEach((button) => button.classList.toggle("active", button.dataset.publishMode === studioState.publishMode));
   const schedulePanel = $("#scheduleTimePanel");
@@ -900,19 +900,15 @@ function setPostType(type) {
   if ($("#lblInstagram")) $("#lblInstagram").textContent = isStory ? "Instagram Story" : isVideo ? "Instagram Reels" : "Instagram Feed";
   if ($("#lblTiktok")) $("#lblTiktok").textContent = isStory ? "TikTok Story" : isVideo ? "TikTok Shorts" : "TikTok Photo Mode";
   if ($("#lblX")) $("#lblX").textContent = isVideo ? "X Broadcast" : "X (Twitter) Post";
-  if ($("#lblYoutube")) $("#lblYoutube").textContent = isVideo ? "YouTube VOD / Shorts" : "YouTube Community";
+  if ($("#lblYoutube")) $("#lblYoutube").textContent = "YouTube Community Post";
 
   if ($("#cbWrapTwitch")) $("#cbWrapTwitch").style.display = isVideo ? "flex" : "none";
-  if ($("#cbWrapYoutube")) $("#cbWrapYoutube").style.display = isStory ? "none" : "flex";
+  if ($("#cbWrapYoutube")) $("#cbWrapYoutube").style.display = isPost ? "flex" : "none";
 
   $$('input[name="pubPlat"]').forEach((cb) => {
-    if (isStory) {
-      cb.checked = ["facebook"].includes(cb.value);
-    } else if (isPost) {
-      cb.checked = ["facebook"].includes(cb.value);
-    } else {
-      cb.checked = true;
-    }
+    const allowed = isPost && ["facebook", "x", "youtube"].includes(cb.value);
+    cb.disabled = !allowed;
+    cb.checked = isPost && cb.value === "facebook";
   });
 
   if (isStory) {
@@ -1157,6 +1153,10 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
   }
   if (isScheduled && selectedPlats.some((platform) => !["facebook", "x"].includes(platform))) {
     showToast("Scheduled publishing currently supports Facebook and X.");
+    return;
+  }
+  if (selectedPlats.includes("youtube") && (type !== "post" || studioState.mediaDataUrl)) {
+    showToast("YouTube Community publishing currently supports text-only feed posts.");
     return;
   }
   if (isScheduled && selectedPlats.includes("x") && studioState.mediaDataUrl) {

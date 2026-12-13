@@ -913,6 +913,37 @@ async function publishXPost(settings, post) {
   };
 }
 
+async function publishYouTubeCommunityPost(settings, post) {
+  const youtube = settings.youtube || {};
+  if (!youtube.refreshToken) throw new Error("Connect your YouTube channel before publishing a Community post.");
+  if (!youtube.channelId) throw new Error("Reconnect YouTube so the app can identify your channel.");
+  if (post.mediaPreview) throw new Error("YouTube Community publishing currently supports text-only posts in this app.");
+  const text = String(post.description || post.title || "").trim();
+  if (!text) throw new Error("Write text for your YouTube Community post.");
+  const accessToken = await refreshOAuthToken("youtube", settings);
+  try {
+    const result = await apiFetch("https://youtube.googleapis.com/youtube/v3/posts?part=snippet,id,status", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ snippet: { channelId: youtube.channelId, textDisplay: text } })
+    });
+    if (!result.id) throw new Error("YouTube accepted the request without returning a post ID.");
+    return {
+      status: "published",
+      platformName: "YouTube Community Post",
+      channel: youtube.accountName || youtube.channel || "YouTube Channel",
+      videoId: result.id,
+      url: `https://www.youtube.com/post/${result.id}`,
+      publishedAt: result.snippet?.publishTime || new Date().toISOString()
+    };
+  } catch (error) {
+    if (/pilot|launch partner|accessNotConfigured|not been used|permission/i.test(error.message)) {
+      throw new Error(`YouTube Community Posts API access is restricted to approved pilot Google Cloud projects. Your channel is connected, but this app's Google Cloud project may not be approved for the pilot. ${error.message}`);
+    }
+    throw error;
+  }
+}
+
 async function createVercelPostSchedule(post) {
   if (!process.env.VERCEL) return null;
   const { Schedules } = require("@vercel/schedules");
@@ -2130,11 +2161,12 @@ async function handleApi(req, res, url) {
     const now = new Date().toISOString();
     for (const p of requested) {
       if (p === "youtube") {
-        platforms.youtube = {
-          status: "failed",
-          platformName: "YouTube",
-          error: "Publishing YouTube Community posts and videos is not available in this app yet."
-        };
+        if (kind !== "post") return json(res, 400, { error: "YouTube supports text-only Community posts here. Choose Post & Picture and remove the attached media." });
+        try {
+          platforms.youtube = await publishYouTubeCommunityPost(settings, { description, title, mediaPreview: body.mediaPreview });
+        } catch (err) {
+          platforms.youtube = { status: "failed", platformName: "YouTube Community Post", error: err.message };
+        }
       }
       if (p === "facebook") {
         if (kind !== "post") return json(res, 400, { error: "Facebook Feed publishing currently supports text and image posts only." });

@@ -25,11 +25,13 @@ Open `http://127.0.0.1:4173`. When opening the dashboard from another device on 
 
 ### YouTube OAuth: “Google hasn’t verified this app”
 
-This warning is controlled by the Google Cloud project used for `YOUTUBE_CLIENT_ID`; it cannot be removed by changing the app’s callback code. The app requests the `youtube.force-ssl` scope for YouTube Live Chat features.
+This warning is controlled by the Google Cloud project used for `YOUTUBE_CLIENT_ID`; it cannot be removed by changing the app’s callback code. The app requests the `youtube.force-ssl` scope for YouTube Live Chat and Community post publishing.
 
 - **For development:** In Google Cloud Console, open **Google Auth Platform > Audience** and add the Google account you are signing in with under **Test users**. Keep the app in **Testing**. The warning remains, but listed testers can continue.
 - **For public sign-in:** Configure the app’s branding and verified domain, publish the consent screen to **In production**, and submit the requested YouTube scope for OAuth verification. Google removes the warning after it approves the app.
 - Create a **Web application** OAuth client and add the exact callback URL for your deployment under **Authorized redirect URIs**: `https://YOUR_DOMAIN/auth/youtube/callback`. For local use, add `http://localhost:4173/auth/youtube/callback` too. Set that client’s ID and secret as `YOUTUBE_CLIENT_ID` and `YOUTUBE_CLIENT_SECRET` in `.env` or your hosting environment.
+
+YouTube Community text publishing uses the YouTube Posts API. Google currently limits this API to approved pilot Google Cloud projects; connecting a channel alone does not grant pilot access. Public API access is planned for 2027. Posts are text-only and publish immediately in this app. If Google rejects a Community post, confirm the app's Google Cloud project has pilot access; YouTube Live Chat can still work without it.
 
 ---
 
@@ -69,14 +71,14 @@ Visit `/api/health` on your deployed domain to verify `ok: true`.
 
 ## Social Publishing
 
-The Publishing Studio supports real Facebook Page feed posts with text or a single image, plus X text posts when X publishing is connected. You can publish immediately or schedule Facebook and X text posts, view scheduled and published items in a calendar, and cancel pending scheduled posts. Each destination reports its actual result; unsupported destinations are not shown as successful.
+The Publishing Studio supports real Facebook Page feed posts with text or a single image, X text posts when X publishing is connected, and YouTube Community text posts for approved YouTube Posts API pilot projects. You can publish immediately or schedule Facebook and X text posts, view scheduled and published items in a calendar, and cancel pending scheduled posts. Each destination reports its actual result; unsupported destinations are not shown as successful.
 
 ---
 
 ## Features
 
 - **Zero-Config Vercel Deployment**: No crash if `MONGODB_URI` is not provided; automatically runs in resilient zero-config storage mode, and upgrades to MongoDB Atlas when `MONGODB_URI` is added.
-- **Social Publishing Studio**: Publish Facebook Page posts and photos, publish X text posts, schedule supported posts, and review them in a calendar.
+- **Social Publishing Studio**: Publish Facebook Page posts and photos, X text posts, and YouTube Community text posts for approved API pilot projects; schedule supported posts and review them in a calendar.
 - **1-Click Launch & Auto-Connect**: Launch into the Command Center in one click and auto-connect YouTube Live, Twitch, and Facebook Live channels instantly.
 - **Zero-Delay Optimistic Controls**: Instant visual feedback for Stream, Record, Mic Mute, Scene Switching, and Multi-Platform Chat.
 - **Encrypted Credentials & Secure Sessions**: AES-256-GCM encryption for API/OAuth secrets, `scrypt` password hashing, and signed `HttpOnly` cookies.
