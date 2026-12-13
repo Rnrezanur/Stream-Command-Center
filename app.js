@@ -1210,7 +1210,8 @@ $("#btnSubmitPublish")?.addEventListener("click", async () => {
       const outcomes = Object.values(result.video?.platforms || {});
       const sent = outcomes.filter((item) => item.status === "published").length;
       const failed = outcomes.filter((item) => item.status === "failed").length;
-      showToast(failed ? `${sent} posted, ${failed} not posted. See each destination for details.` : `✓ Published to ${sent} destination${sent === 1 ? "" : "s"}.`);
+      const firstError = outcomes.find((item) => item.status === "failed")?.error;
+      showToast(failed ? `${sent} posted, ${failed} not posted${firstError ? `: ${firstError}` : "."}` : `✓ Published to ${sent} destination${sent === 1 ? "" : "s"}.`);
     }
 
     setTimeout(() => {
@@ -1252,6 +1253,9 @@ async function loadVideosHistory() {
         const url = pObj.url || "#";
         return `<a href="${escapeHtml(url)}" target="_blank" rel="noopener" class="comment-platform-pill ${pKey}" title="View on ${pKey}">${pKey} ↗</a>`;
       }).join(" ");
+      const publishErrors = Object.entries(v.platforms || {})
+        .filter(([, platform]) => platform.status === "failed" && platform.error)
+        .map(([platform, result]) => `${platform}: ${result.error}`);
 
       const kind = v.kind || "video";
       const isScheduled = v.scheduleStatus === "scheduled" || v.scheduleStatus === "publishing";
@@ -1274,6 +1278,7 @@ async function loadVideosHistory() {
                 <span class="history-time">${isScheduled ? `Scheduled · ${timeStr}` : statusLabel ? `${statusLabel} · ${timeStr}` : timeStr}</span>
               </div>
               <div class="history-platforms" style="margin-top:6px;">${plats}</div>
+              ${publishErrors.length ? `<div class="publish-error-details">${publishErrors.map(escapeHtml).join("<br>")}</div>` : ""}
               ${v.scheduleError ? `<small class="schedule-error">${escapeHtml(v.scheduleError)}</small>` : ""}
               ${cancelButton}
             </div>

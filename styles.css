@@ -2464,6 +2464,14 @@ a {
   opacity: 1;
 }
 
+.publish-error-details {
+  margin-top: 7px;
+  color: #fca5a5;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 /* ==========================================================================
    RESPONSIVE QUERIES
    ========================================================================== */
